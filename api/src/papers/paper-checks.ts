@@ -65,7 +65,11 @@ export function checkPaper(questions: Question[]): PaperIssue[] {
 
   // skipped letters / numerals inside one question: 13(a), 13(c) with no 13(b)
   for (const [num, parts] of byQ) {
-    const letters = [...new Set(parts.map((x) => x.p.letter).filter((l): l is string => !!l))].sort();
+    // "7(i)" in a question that also has 7(h) is the letter i (long Biology questions run (a)..(l)), not the numeral
+    for (const x of parts)
+      if (!x.p.letter && x.p.roman && /^[iv]$/.test(x.p.roman) && parts.some((y) => y.p.letter === String.fromCharCode(x.p.roman!.charCodeAt(0) - 1)))
+        x.p = { q: x.p.q, letter: x.p.roman, roman: null } as unknown as typeof x.p;
+    const letters =[...new Set(parts.map((x) => x.p.letter).filter((l): l is string => !!l))].sort();
     for (let i = 0; i < letters.length; i++) {
       const expected = String.fromCharCode('a'.charCodeAt(0) + i);
       if (letters[i] !== expected) {

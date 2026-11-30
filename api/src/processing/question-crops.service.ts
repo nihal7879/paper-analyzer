@@ -70,16 +70,34 @@ const MIN_TEXT_COVERAGE = 0.5;
 const OVERRIDES: Record<string, { number: string; page: number; y: number }[]> = { '8PH0_s16_01': [{ number: '16(b)', page: 22, y: 0.096 }] };
 
 /** AQA maths (7356 AS, 7357 A-level) and Oxford AQA international maths (9660): their own page layout (see the *AqaMaths finders). */
-const AQA_MATHS = /^(7356|7357|9660)_/;
+// AQA / Oxford AQA papers cut by the AQA cutter: maths (7356 / 7357 / 9660) and biology (7401 / 7402 / 9610).
+// The sciences print boxed numbers "0 1 . 3" / "01.3": that is part 1(c) (sub-number n -> the n-th letter), "0 4" is 4.
+const AQA_MATHS = /^(7356|7357|9660|7401|7402|9610)_/;
+const AQA_SCIENCE = /^(7401|7402|9610)_/;
+/** AQA science label "0 1 . 3" / "01.3" / "0 4" -> "1(c)" / "4" (null when it is not one). */
+function aqaScienceLabel(s: string): string | null {
+  // two boxed digits ("0 1", "1 2" or "01"), then optionally ". 3" (a lone "1" is not a label)
+  const m = /^(\d)\s*(\d)(?:\s*\.\s*(\d{1,2}))?$/.exec(s.trim());
+  if (!m) return null;
+  const q = +`${m[1]}${m[2]}`;
+  if (!q) return null;
+  if (!m[3]) return String(q);
+  const sub = +m[3];
+  // (long Biology questions run to 08.10 / 06.12: letters past (h), up to (n))
+  return sub >= 1 && sub <= 14 ? `${q}(${String.fromCharCode(96 + sub)})` : null;
+}
 
 /** Mark scheme part numbers: "11(a)(i)", "11 (a)(i)", "13a", "*14", "17 (b)*". */
-const MS_NUM = /^\*?\s*(\d{1,2})\s*(?:\(?\s*([a-h])\s*\)?)?\s*(?:\(\s*(i|ii|iii|iv|v|vi|vii|viii)\s*\))?\s*\*?\s*$/i;
+const MS_NUM = /^\*?\s*(\d{1,2})\s*(?:\(?\s*([a-hj-n])\s*\)?)?\s*(?:\(\s*(i|ii|iii|iv|v|vi|vii|viii)\s*\))?\s*\*?\s*$/i;
 const partKey = (q: string, l: string | null, r: string | null) => `${q}|${l ?? ''}|${r ?? ''}`;
 function parseNumber(s0: string): { q: string; l: string | null; r: string | null } | null {
   const s = s0.replace(/^\*\s*/, '').replace(/^(\d{1,2})[.:]$/, '$1'); // "2." / "2:" is question 2
   // IAL maths "7(i)(a)" / "7.(ii)(b)": the roman numeral first (same key shape: q, letter, roman)
   const rf = /^(\d{1,2})\.?\((i|ii|iii|iv|v|vi)\)\(([a-h])\)$/i.exec(s.replace(/\s+/g, ''));
   if (rf) return { q: String(+rf[1]), l: rf[3].toLowerCase(), r: rf[2].toLowerCase() };
+  // IAL Biology practical mark schemes (WBI13): "1ai", "2biv" = 1(a)(i), 2(b)(iv) (no brackets at all)
+  const cp = /^(\d{1,2})([a-h])(i|ii|iii|iv|v|vi|vii|viii)$/i.exec(s.replace(/\s+/g, ''));
+  if (cp) return { q: String(+cp[1]), l: cp[2].toLowerCase(), r: cp[3].toLowerCase() };
   const m = MS_NUM.exec(s.replace(/\s+/g, '')) ?? MS_NUM.exec(s);
   return m ? { q: String(+m[1]), l: m[2]?.toLowerCase() ?? null, r: m[3]?.toLowerCase() ?? null } : null;
 }
@@ -621,7 +639,7 @@ export class QuestionCropsService {
   // ------------------------------------------------------------------ question paper: positions from the text
 
   private async findQuestionBoxes(slug: string, pdfBuf: Buffer, parts: Part[]): Promise<Map<number, Plan>> {
-    if (AQA_MATHS.test(slug)) return this.findQuestionBoxesAqaMaths(pdfBuf, parts);
+    if (AQA_MATHS.test(slug)) return this.findQuestionBoxesAqaMaths(pdfBuf, parts, AQA_SCIENCE.test(slug));
     // (IAL maths "4(i)(a)": the roman numeral comes FIRST; kept under the same key shape (q, letter, roman))
     const romanFirstQ = new Set<string>();
     const firstOfRoman = new Map<string, Part>();
@@ -668,6 +686,31 @@ export class QuestionCropsService {
       const dots: number[] = [];
       // older IAL papers: a "Leave blank" column at the right edge (with the "Q1" mark box): the crop stops left of it
       const leaveX: Record<number, number> = {};
+      // questions this paper closes with a printed "(Total for Question N = … marks)": the next question number only
+      // counts after that line. Numbered method steps inside a question ("1 Cut …", "2 Place …" in the number column,
+      // IAL Biology practical papers) otherwise started the next question early and lost the rest of its parts.
+      // (where each total line sits: page and baseline; found from the joined line text, as the line can be printed in
+      // pieces such as "(Total for Q" + "uestion 9 =" + "1" + "4" + "marks)")
+      const closedAt = new Map<string, { page: number; base: number }>();
+      for (let n = 1; n <= doc.numPages; n++) {
+        const pg = await doc.getPage(n);
+        const pvp = pg.getViewport({ scale: 1 });
+        const rows: { base: number; s: string[] }[] = [];
+        for (const it of (await pg.getTextContent()).items as { str?: string; transform: number[] }[]) {
+          if (!it.str?.trim()) continue;
+          const b = 1 - it.transform[5] / pvp.height;
+          const row = rows.find((r) => Math.abs(r.base - b) < 0.004);
+          if (row) row.s.push(it.str); else rows.push({ base: b, s: [it.str] });
+        }
+        for (const r of rows) {
+          const m = /TotalforQuestion(\d{1,2})=/i.exec(r.s.join('').replace(/\s+/g, ''));
+          if (m && !closedAt.has(String(+m[1]))) closedAt.set(String(+m[1]), { page: n, base: r.base });
+        }
+      }
+      const beforeTotal = (q: string, page: number, base: number) => {
+        const t = closedAt.get(q);
+        return !!t && (page < t.page || (page === t.page && base < t.base));
+      };
 
       for (let n = 1; n <= doc.numPages; n++) {
         const page = await doc.getPage(n);
@@ -694,7 +737,7 @@ export class QuestionCropsService {
           // "(f )" (some papers print a space inside the brackets) counts as "(f)"
           // (a line printed right at the top of the page, e.g. a question number at y 0.038, has its top edge a hair above TOP:
           // the baseline decides then)
-          if ((top > TOP || base > TOP + 0.006) && (base < BOTTOM || (base < 0.95 && /Total for Question|^\s*\(Total\s+\d+\s+marks?\)\s*$/i.test(it.str))) && x < RIGHT) items.push({ str: it.str.trim().replace(/^\*\s*(?=[(\d])/, '').replace(/^(\d{1,2})[.:]$/, '$1').replace(/^\(\s*([a-h]|[ivx]+)\s*\)/i, '($1)'), x, w: it.width / vp.width, base, top });
+          if ((top > TOP || base > TOP + 0.006) && (base < BOTTOM || (base < 0.95 && (/TotalforQuestion/i.test(it.str.replace(/\s+/g, '')) || /^\s*\(Total\s+\d+\s+marks?\)\s*$/i.test(it.str)))) && x < RIGHT) items.push({ str: it.str.trim().replace(/^\*\s*(?=[(\d])/, '').replace(/^(\d{1,2})[.:]$/, '$1').replace(/^\(\s*([a-n]|[ivx]+)\s*\)/i, '($1)'), x, w: it.width / vp.width, base, top });
         }
         if (!items.length) {
           graphicPages.add(n);
@@ -716,6 +759,11 @@ export class QuestionCropsService {
           const joined: Item[] = [];
           for (const i of line.items) {
             const p = joined[joined.length - 1];
+            // (a two-digit question number printed as two pieces, "1" + "0": Edexcel Biology specimen papers)
+            if (p && /^\d$/.test(p.str) && /^\d$/.test(i.str) && p.x < 0.14 && i.x > p.x && (p.w > 0.002 ? i.x - (p.x + p.w) < 0.006 : i.x - p.x < 0.016)) {
+              joined[joined.length - 1] = { ...p, str: p.str + i.str, w: i.x + i.w - p.x };
+              continue;
+            }
             if (p && /\($/.test(p.str) && i.x - (p.x + p.w) < 0.012) {
               joined[joined.length - 1] = { ...p, str: (p.str + i.str).replace(/^\(\s*([a-h]|[ivx]+)\s*\)/i, '($1)'), w: Math.max(p.w, i.x + i.w - p.x) };
             } else joined.push(i);
@@ -735,7 +783,8 @@ export class QuestionCropsService {
           let changed = false;
           for (const it of line.items.filter((i) => i.str !== '*').slice(0, 3)) {
             // a question number only counts if it is the next one in order (graph-axis digits are not)
-            if (/^\d{1,2}$/.test(it.str) && it.x < 0.14 && Number(it.str) === (state.q ? Number(state.q) + 1 : Number(it.str))) {
+            if (/^\d{1,2}$/.test(it.str) && it.x < 0.14 && Number(it.str) === (state.q ? Number(state.q) + 1 : Number(it.str)) &&
+                !(state.q && beforeTotal(state.q, n, line.base))) {
               state = { q: it.str, letter: null, roman: null };
               numX = it.x;
               numberItem = it;
@@ -749,7 +798,16 @@ export class QuestionCropsService {
             let rest = it.str;
             let any = false;
             for (;;) {
-              const lm = /^\(([a-h])\)(?:\s+|$)/.exec(rest);
+              // (long questions run past (h): "(i)" right after (h) is the letter i when the question has an (i) part and
+              // no (h)(i); "(j)".."(n)" are letters too; Edexcel Biology 8(i)..8(l))
+              const ih = /^\(i\)(?:\s+|$)/.exec(rest);
+              if (ih && state.letter === 'h' && firstOfLetter.has(`${state.q}|i`) && !partByKey.has(partKey(state.q!, 'h', 'i')) && it.x < labelX0 + 0.07) {
+                state = { ...state, letter: 'i', roman: null };
+                rest = rest.slice(ih[0].length);
+                any = true;
+                continue;
+              }
+              const lm = /^\(([a-hj-n])\)(?:\s+|$)/.exec(rest);
               // (roman-first "4(i)(a)": the letter sits under its roman numeral, further in, and keeps that numeral)
               const rfq = romanFirstQ.has(state.q!) && !!state.roman;
               if (lm && it.x < labelX0 + (rfq ? 0.12 : 0.07)) {
@@ -861,7 +919,7 @@ export class QuestionCropsService {
    * there is no "Total for Question" line: a part runs from its label to the next label (or "END OF QUESTIONS").
    * The printed numbers stay in the crop (these boards keep the paper's own numbering).
    */
-  private async findQuestionBoxesAqaMaths(pdfBuf: Buffer, parts: Part[]): Promise<Map<number, Plan>> {
+  private async findQuestionBoxesAqaMaths(pdfBuf: Buffer, parts: Part[], science = false): Promise<Map<number, Plan>> {
     const byKey = new Map<string, Part>();
     const firstOfQ = new Map<string, Part>();
     const firstOfL = new Map<string, Part>();
@@ -896,16 +954,29 @@ export class QuestionCropsService {
             break;
           }
           // (the labels follow the number: "(ii)" can sit right of x 0.175 when the number itself is printed further in)
-          const left = line.items.filter((i) => i.x < 0.175 || (i.x < 0.25 && /^\(([a-h]|[ivx]+)\)$/.test(i.str)));
+          // (AQA Biology 2016/2017 print the boxed "0 1 . 3" wider: its last digit sits near x 0.2)
+          const left = line.items.filter((i) => i.x < 0.175 || (i.x < 0.25 && /^\(([a-h]|[ivx]+)\)$/.test(i.str)) || (science && i.x < 0.215 && /^[\d.]{1,2}$/.test(i.str)));
           if (!left.length || left[0].x > 0.14) continue;
-          const t = left.map((i) => i.str).join(' ');
-          const full = /^(\d{1,2})(?:\s*\(([a-h])\))?(?:\s*\((i|ii|iii|iv|v|vi|vii|viii)\))?(?=\s|$)/.exec(t);
+          let t = left.map((i) => i.str).join(' ');
+          // a bare question number ("8"): a new question may start on it
+          let plainNum = /^\d{1,2}$/.test(left[0].str);
+          if (science) {
+            // AQA sciences: boxed "0 1 . 3" (part 1(c)) / "0 4" (question 4), printed as one or several text pieces
+            // (the "." can sit a little lower than the digits and land on another line: "0 2 2" in the label column is 02.2)
+            if (!t.includes('.') && left.length >= 3 && left.length <= 4 && left.every((i) => /^\d$/.test(i.str))) t = `${left[0].str} ${left[1].str} . ${left.slice(2).map((i) => i.str).join('')}`;
+            const sm = /^(\d)\s*(\d)(?:\s*\.\s*(\d{1,2}))?(?=\s|$)/.exec(t);
+            const lab = sm ? aqaScienceLabel(sm[0]) : null;
+            if (!lab) continue;
+            t = lab + t.slice(sm![0].length);
+            plainNum = !sm![3];
+          }
+          const full = /^(\d{1,2})(?:\s*\(([a-hj-n])\))?(?:\s*\((i|ii|iii|iv|v|vi|vii|viii)\))?(?=\s|$)/.exec(t);
           const bare = full ? null : /^\(([a-h])\)(?:\s*\((i|ii|iii|iv|v|vi|vii|viii)\))?(?=\s|$)/.exec(t);
           const roman = full || bare ? null : /^\((i|ii|iii|iv|v|vi|vii|viii)\)(?=\s|$)/.exec(t);
           if (full) {
             const num = +full[1];
             const inColumn = numX == null || Math.abs(left[0].x - numX) < 0.055; // (specimen papers print the number at varying x)
-            if (num === q + 1 && inColumn && (full[2] || full[3] || /^\d{1,2}$/.test(left[0].str))) {
+            if (num === q + 1 && inColumn && (full[2] || full[3] || plainNum)) {
               q = num;
               if (numX == null || num < 10) numX = left[0].x;
             } else if (num !== q || !(full[2] || full[3]) || !inColumn) continue;
@@ -917,7 +988,9 @@ export class QuestionCropsService {
             byKey.get(partKey(String(q), cur.l, cur.r)) ??
             (cur.r ? byKey.get(partKey(String(q), cur.l, null)) : undefined) ??
             (cur.l && !cur.r ? firstOfL.get(`${q}|${cur.l}`) : undefined) ??
-            (!cur.l && !cur.r ? firstOfQ.get(String(q)) : undefined);
+            (!cur.l && !cur.r ? firstOfQ.get(String(q)) : undefined) ??
+            // (AQA Biology essay: "07.1" / "07.2" are the two titles of the one essay part "7")
+            (science && cur.l ? byKey.get(partKey(String(q), null, null)) : undefined);
           if (!part || events[events.length - 1]?.part.id === part.id) continue;
           // a tall formula on the label's line (a root sign's bar, a numerator, an index) is printed as separate text
           // just above the line: the part starts above it (never the "[n marks]" of the part before)
@@ -991,7 +1064,7 @@ export class QuestionCropsService {
   // ------------------------------------------------------------------ mark scheme: table rows
 
   private async findMarkSchemeBoxes(slug: string, pdfBuf: Buffer, parts: Part[]): Promise<Map<number, Plan>> {
-    if (AQA_MATHS.test(slug)) return this.findMarkSchemeBoxesAqaMaths(pdfBuf, parts);
+    if (AQA_MATHS.test(slug)) return this.findMarkSchemeBoxesAqaMaths(pdfBuf, parts, AQA_SCIENCE.test(slug));
     const partByKey = new Map<string, Part>();
     const firstOfQ = new Map<string, Part>();
     for (const p of parts) {
@@ -1048,7 +1121,23 @@ export class QuestionCropsService {
           if (b && /^Q[a-z]{0,7}$/.test(a.str.trim()) && a.str.trim() + b.str.trim() === 'Question' && Math.abs(a.base - b.base) < 0.006) {
             items.push({ ...a, str: 'Question', w: b.x + b.w - a.x });
             i = raw.indexOf(b);
-          } else items.push(a);
+            continue;
+          }
+          // (some print it in three or more pieces: "Q" + "u" + "estion", IAL Biology 2026)
+          if (/^Q[a-z]{0,6}$/.test(a.str.trim())) {
+            let acc = a.str.trim(), j = i, endX = a.x + a.w;
+            while (acc.length < 8) {
+              const nx = raw.slice(j + 1).find((x) => x.str.trim());
+              if (!nx || Math.abs(nx.base - a.base) > 0.006 || !'Question'.startsWith(acc + nx.str.trim())) break;
+              acc += nx.str.trim(); j = raw.indexOf(nx); endX = nx.x + nx.w;
+            }
+            if (acc === 'Question' && j > i) {
+              items.push({ ...a, str: 'Question', w: endX - a.x });
+              i = j;
+              continue;
+            }
+          }
+          items.push(a);
         }
         const lines = linesOf(items);
         const R = await ruler(img);
@@ -1075,7 +1164,12 @@ export class QuestionCropsService {
           }
         }
         // "Mark" is centred in the header row, often between the "Question" and "Number" lines
-        const markItem = numLine && qLine ? items.filter((i) => /^Marks?$/i.test(i.str) && i.base > qLine.top - 0.01 && i.top < numLine.base + 0.01).sort((a, b) => b.x - a.x)[0] : undefined;
+        const inHeadRow = (i: Item) => !!numLine && !!qLine && i.base > qLine.top - 0.01 && i.top < numLine.base + 0.01;
+        // (some IAL Biology mark schemes leave the Mark column's header cell empty: the right-most header word then; the
+        // walk along the grey header fill still reaches the table's right edge)
+        const markWord = numLine && qLine ? items.filter((i) => /^Marks?$/i.test(i.str) && inHeadRow(i)).sort((a, b) => b.x - a.x)[0] : undefined;
+        const markFb = !markWord && numLine && qLine ? items.filter((i) => /Guidance|^Answers?$|^Indicative\s+content$/i.test(i.str) && inHeadRow(i) && i.x > qLine!.items[0].x + 0.05).sort((a, b) => b.x - a.x)[0] : undefined;
+        const markItem = markWord ?? markFb;
         let tx0: number, tx1: number, colX: number;
         // maths mark schemes ("Question | Scheme | Marks | AOs") print notes under each table that start LEFT of the part
         // numbers and hold "(a)" labels and stray digits: there the number column is only the narrow strip right of "Question"
@@ -1124,16 +1218,26 @@ export class QuestionCropsService {
         if (numLine && markItem && qLine) {
           const hTop = Math.min(qLine.top, ...items.filter((i) => Math.abs(i.base - qLine!.base) < 0.03 && /Question|Number|Answer|Guidance|Marks?$/i.test(i.str)).map((i) => i.top));
           const headTop = snapUp(hTop + 0.008, 0.04);
-          const headBottom = snapDown(numLine.base);
+          // (some headers are tall, with empty space under "Number": IAL Biology Unit 3, the rule sits ~0.047 below it)
+          const headBottom = snapDown(numLine.base) ?? snapDown(numLine.base, 0.06);
           // maths: a header row without a ruled line where expected: use its text position
           if ((headTop == null || headBottom == null) && maths && sameRow(qLine, /^Scheme$/i)) {
             head = { y0: round(hTop - 0.008), y1: round(numLine.base + 0.006) };
             bodyTop = head.y1;
           } else {
-          if (headTop == null || headBottom == null) continue;
+          if (headTop == null || headBottom == null) {
+            // (a header found only through the fallback above, with no ruled row where expected, e.g. printed right at the
+            // page top: this page continues the previous page's table, as before)
+            if (!markFb || !last) continue;
+            ({ tx0, tx1, colX, colMin } = last);
+            quHead = last.quHead;
+            bodyTop = snapDown(0.03, 0.5);
+            if (bodyTop == null) continue;
+          } else {
           // a hair above the rule: some papers' header text sits right on it and was cut off
           head = { y0: round(headTop - 0.005), y1: round(headBottom) };
           bodyTop = headBottom;
+          }
           }
         } else {
           bodyTop = snapDown(0.03, 0.5); // no header: the table (if any) starts at the first rule on the page
@@ -1268,6 +1372,10 @@ export class QuestionCropsService {
           const part = k && (findPart(k) ?? (maths && k.l && !k.r ? parts.find((p) => { const x = parseNumber(p.number); return x?.q === k!.q && x.l === k!.l; }) : undefined));
           if (!part) continue;
           if (maths && (order.get(part.id) ?? 0) <= lastIdx) continue;
+          // a bare number ("1", "2" with no letter) for a question whose rows were already found is not a label: it is
+          // the level column of a levels-of-response marking grid ("Level 0 / 1 / 2 / 3" at the end of the mark scheme),
+          // which otherwise moved question 1's / 2's first crop onto the grid page (Edexcel / IAL Biology)
+          if (!k!.l && !k!.r && events.some((x) => x.kind === 'start' && x.part && parseNumber(x.part.number)?.q === k!.q)) continue;
           lastIdx = Math.max(lastIdx, order.get(part.id) ?? 0);
           cur = { q: k!.q, l: k!.l, r: k!.r };
           const cx0 = Math.min(...cell.map((i) => i.x));
@@ -1344,7 +1452,8 @@ export class QuestionCropsService {
    * "8(a)(i)" (a repeated label, e.g. "2(c) ALT", is the same part); a question ends with a "Question n Total" row.
    * A part = from the rule above its label to the bottom rule of its last table. The printed labels stay in the crop.
    */
-  private async findMarkSchemeBoxesAqaMaths(pdfBuf: Buffer, parts: Part[]): Promise<Map<number, Plan>> {
+  private async findMarkSchemeBoxesAqaMaths(pdfBuf: Buffer, parts: Part[], science = false): Promise<Map<number, Plan>> {
+    const maxQ = Math.max(0, ...parts.map((p) => +(parseNumber(p.number)?.q ?? 0)));
     const byKey = new Map<string, Part>();
     const firstOfQ = new Map<string, Part>();
     const firstOfL = new Map<string, Part>();
@@ -1361,7 +1470,7 @@ export class QuestionCropsService {
       type Head = { y0: number; y1: number };
       // rules = full-width ruled lines; starts = those plus the lines that cross only the first (Q) column: two parts in
       // ONE table share a tall "Typical solution" cell, so the line between them does not run the full width
-      type Pg = { tx0: number; tx1: number; rules: number[]; starts: number[]; heads: Head[]; border: (ya: number, yb: number) => boolean };
+      type Pg = { tx0: number; tx1: number; rules: number[]; starts: number[]; heads: Head[]; border: (ya: number, yb: number) => boolean; textBottom: number };
       type Ev = { page: number; kind: 'start' | 'total'; top: number; part?: Part; head?: Head | null };
       const pages: Record<number, Pg> = {};
       const events: Ev[] = [];
@@ -1374,7 +1483,8 @@ export class QuestionCropsService {
         const items = (await viewportItems(doc, n)).filter((i) => i.base > 0.06 && i.base < 0.94);
         const lines = linesOf(items);
         // ("Q 7": some pages print the question number inside the header cell)
-        const isQ = (i: Item) => /^Q(\s*\d{1,2})?$/.test(i.str) && i.x < 0.17;
+        // (AQA sciences: the header says "Question" in full)
+        const isQ = (i: Item) => (/^Q(\s*\d{1,2})?$/.test(i.str) || (science && /^Question$/i.test(i.str.trim()))) && i.x < 0.17;
         const headLines = lines.filter((l) => l.items.some(isQ) && items.some((i) => /^(Marks?\b|Marking|Answers?\b|Alternative)/i.test(i.str) && Math.abs(i.base - l.base) < 0.012));
         // (a page with no header row continues the table of the page before: same columns)
         if (!headLines.length && !lastX) continue;
@@ -1436,7 +1546,9 @@ export class QuestionCropsService {
           if (R.rule(y, tx0, colRight + 0.004) && !R.ink(outX, y) && !starts.some((r) => Math.abs(r - f) < 0.004)) starts.push(f);
         }
         starts.sort((a, b) => a - b);
-        pages[n] = { tx0, tx1, rules, starts, heads, border };
+        // (the last text line above the footer: used when a table's bottom rule is not found)
+        const textBottom = Math.max(0, ...items.filter((i) => i.base < 0.92 && !/^Page\s+\d+\s+of\s+\d+$/i.test(i.str.trim())).map((i) => i.base));
+        pages[n] = { tx0, tx1, rules, starts, heads, border, textBottom };
 
         for (const l of lines) {
           // ("Question 6 Total"; the specimen mark schemes print just "Total" + the marks)
@@ -1476,6 +1588,16 @@ export class QuestionCropsService {
           if (digits.length >= 2 && digits.length % 2 === 0 && cell.some((i) => i.str !== i.str.normalize('NFKD')) && [...digits].every((c, j) => c === digits[j - (j % 2)])) text = [...digits].filter((_, j) => j % 2 === 0).join('') + text.slice(digits.length);
           // ("Q 7": some pages print the question number inside the header cell; "12(b)(i)2": a stray footnote digit after the label)
           text = text.replace(/^Q(?=\d)/, '').replace(/\)\d$/, ')');
+          // AQA sciences: "01.3" is part 1(c), "04" is question 4; the page number in the footer ("6" at the foot of
+          // the page) is never a label (read as question 6, every later question looked like going back and was lost)
+          if (science) {
+            // (the footer: "6", and two-digit page numbers like "12" that look like a boxed "1 2", are never labels)
+            if (l.base > 0.925) continue;
+            // (landscape mark-scheme pages print the page number higher, near 0.916: a bare number equal to the page number)
+            if (l.base > 0.88 && text === String(n)) continue;
+            // (a mark scheme can drop the leading zero: "6.7" for 06.7)
+            text = aqaScienceLabel(text) ?? (/^\d\.\d{1,2}$/.test(text) ? aqaScienceLabel(`0${text}`) : null) ?? text;
+          }
           if (process.env.AQA_DEBUG) console.log(`p${n} cell ${JSON.stringify(text)} base ${l.base.toFixed(3)} colRight ${colRight.toFixed(3)} tx0 ${tx0.toFixed(3)}`);
           let k = /^\d/.test(text) ? parseNumber(text) : null;
           if (!k && cur) {
@@ -1485,6 +1607,8 @@ export class QuestionCropsService {
             else if (r && cur.l) k = { q: cur.q, l: cur.l, r: r[1].toLowerCase() };
           }
           if (!k) continue;
+          // (AQA Biology essay level tables print mark bands "21–25" in the first column: never a question past the last one)
+          if (science && +k.q > maxQ) continue;
           // a question number never goes back (a stray digit in the first column is not a label)
           if (cur && +k.q < +cur.q) continue;
           cur = k;
@@ -1524,14 +1648,21 @@ export class QuestionCropsService {
             let b = ruleAbove(end.top) ?? end.top - 0.006;
             // (no full-width rule between this part's start and the next row, e.g. a "Total" row whose top line is
             // broken by the tall solution cell: cut just above that row's text)
-            if (b - y0 < 0.008) b = end.top - 0.004;
+            // (AQA Biology: on a later page, the next part's own table right under the page header = nothing of this part
+            // there; its label is centred in a tall cell, so the label's top says nothing)
+            if (b - y0 < 0.008) b = science && p !== e.page ? y0 : end.top - 0.004;
             // the next part starts right under its table's header row: stop above that header
-            const h = end.kind === 'start' ? pg.heads.find((x) => Math.abs(x.y1 - b) < 0.006) : undefined;
+            // (AQA Biology prints a header row over EVERY part's own small table, with a small gap under it)
+            const h = end.kind === 'start' ? pg.heads.find((x) => Math.abs(x.y1 - b) < 0.006 || (science && x.y1 <= b && b - x.y1 < 0.03)) : undefined;
             if (h) b = h.y0;
             // ...and at the bottom rule of this part's own table, when a gap separates the two tables
             const prev = pg.rules.filter((r) => r < b - 0.004).pop();
             y1 = prev != null && prev > y0 + 0.008 && b - prev < 0.09 && !pg.border(prev + 0.002, b - 0.002) ? prev : b;
-          } else y1 = pg.rules.length ? pg.rules[pg.rules.length - 1] : 0.93;
+          } else {
+            y1 = pg.rules.length ? pg.rules[pg.rules.length - 1] : 0.93;
+            // (AQA Biology: the bottom rule of the page's last small table can be missed: end under the page's last text line)
+            if (science && y1 <= y0 + 0.008 && pg.textBottom > y0 + 0.008) y1 = Math.min(pg.textBottom + 0.012, 0.93);
+          }
           if (process.env.AQA_DEBUG) console.log(`crop ${e.part!.number} p${p} y0 ${y0.toFixed(3)} y1 ${y1.toFixed(3)} end ${end ? `${end.kind} p${end.page} ${end.top.toFixed(3)}` : '-'} rules ${pg.rules.map((r) => r.toFixed(3)).join(',')}`);
           if (y1 - y0 > 0.008) crops.push({ page: p, box: { x0: round(pg.tx0 - 0.002), y0: round(y0), x1: round(pg.tx1 + 0.002), y1: round(y1 + 0.0015) } });
         }

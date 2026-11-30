@@ -103,6 +103,7 @@ Each paper runs through these steps one at a time. A lock folder means only one 
 
 ## 13. Deploy and check the live site
 - Only when the code changed, and only when the owner asks for a release.
-- The release zip has `api/{dist,db,package.json,package-lock.json}` and `web/dist`, with no `.env`. It's made with `make-release-zip.py`.
+- The release zip has `api/{dist,db,package.json,package-lock.json}` and `web/dist`, with no `.env`. It is made with `make-release-zip.py`.
+- Names (same since 2026-10-31): folder `D:/paper-analyzer-work/release-YYYYMMDD`, zip `paper-analyzer-dist-YYYYMMDD.zip`; a second / third build on the same day adds b, c (`paper-analyzer-dist-20261118c.zip`).
 - Upload it to `/home/nihal_shaikh/paper-analyzer/inbox`, then run `ssh nihal_shaikh@195.250.20.169 paper deploy`.
 - Check the live site with real PDFs.

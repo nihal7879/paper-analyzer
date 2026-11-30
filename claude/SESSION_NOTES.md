@@ -42,6 +42,39 @@ Last updated: **2026-11-23**. Older notes: [history/](history/).
 - Work folders: `D:/paper-analyzer-work/ial-math`, `aqa-math`, `oxf-math` (`gate.log`, `tally.py`, `dbg/`).
 - PDF samples (2026-11-23): `ial-math/look/pdf/`.
 
+### Biology on dev, DONE 2026-11-25 (published + similar questions; production NOT touched)
+| Subject (dev id) | Papers published | Similar questions |
+|---|---|---|
+| Edexcel Biology A AS 8BN0 (26) | 20 | 701 |
+| Edexcel Biology A A-level 9BN0 (27) | 27 | 1,065 |
+| Edexcel Biology B AS 8BI0 (28) | 20 | 711 |
+| Edexcel Biology B A-level 9BI0 (29) | 24 | 977 |
+| IAL Biology YBI11 (30) | 120 | 3,822 |
+- 9BN0_s19_03 (scanned QP) PUBLISHED 2026-11-26 with hand boxes for all 33 parts (`boxes-9BN0_s19_03.json`, MS 7*(b) in
+  `boxes-ms-...`). `math/cover-num-nocont.txt` lists pages whose first line is NOT a "Question n continued" heading.
+- **Skipped:** YBI11_w25_U4: the "Oct 2025 U4 MS" in the zip is the June 2025 MS. Need the right file from the owner.
+- **Check by a person:** `bio/review-notes.txt` (about 90 mark-scheme doubts noted by the readers).
+- Cutter changes (uncommitted, in `question-crops.service.ts`): next question only after "Total for Question N",
+  letters past (h) to (n), two-digit numbers split in pieces, MS header without "Mark", MS levels grid guard.
+  `paper-checks.ts`: "7(i)" after 7(h) is the letter i. Safety check on 60 published papers: unchanged.
+- Work folder: `D:/paper-analyzer-work/bio` (`bio-gate.sh`, `gate.log`, `dbcheck.mjs`, `pdfcheck.mjs`, PDFs in `look/pdf/`).
+- PDF check (QA B) done 2026-11-25: one question, topic set of 34 questions (120 pages), mixed boards, typed: all OK.
+
+### AQA / Oxford AQA Biology on dev, DONE 2026-11-26 (published + similar questions; production NOT touched)
+| Subject (dev id) | Papers published | Questions (all have similar lists) |
+|---|---|---|
+| AQA Biology AS 7401 (31) | 20 | 684 |
+| AQA Biology A-level 7402 (32) | 27 | 916 |
+| Oxford AQA Biology 9610 (33) | 62 | 2,046 |
+- All 109 papers passed `bio/bio2-gate.sh` (log `bio/gate2.log`). Not in the list: 9610_j19_1 (QP file is 0 bytes; need the real file).
+- Hand boxes (box files in claude-extractions): 7402_s23_3 MS 4(a)-7 (p11 table of numbers 4-7 fooled the cutter);
+  Paper 3s: essay guidance pages dropped from the part before the essay, level grid page moved to the essay part;
+  2014 specimens: Q1 stem added to 1(a), blank back page dropped; 9610_s19_1 / s23_3 landscape MS widened.
+- Oxford Unit 5: QWC marks folded into 6(c). Teacher doubts: `bio/review-notes-aqa.txt`.
+- Cutter (uncommitted, built into dist): MS rows past the paper's last question ignored (maxQ); essay with no letter uses the whole question.
+- Bulk publish: start the API with `SKIP_SIMILAR_ON_PUBLISH=1` (a plain `npm start` API hangs rebuilding similar questions after each publish).
+- PDF check (QA B) done: one question set, topic of 33 questions (150 pages), mixed boards paper + typed: OK (`bio/look/pdf/aqa-bio-*`).
+
 ### Other subjects
 - Earlier boards and subjects are covered in [history/](history/): Physics, KS3, Maths, the Chemistry boards, and AQA / Oxford AQA.
 - Check the real counts with the status script before relying on those notes.
@@ -51,8 +84,8 @@ Last updated: **2026-11-23**. Older notes: [history/](history/).
   8MA0, 9MA0 (old empty shell replaced), 7356, 7357, 9660 as new subjects; YMA01 REPLACED with the dev version
   (new mode `REPLACE_SUBJECT=YMA01`: old 21 M1 papers / 22 topics removed, 229 papers / 16 units / 331 topics added).
 - Pictures: `D:/paper-analyzer-upload-maths/papers` (385 Maths folders); the owner uploads with WinSCP.
-- Releases made, NOT deployed yet: `release-20261123.zip` (today's GitLab commit) and `release-20261123b.zip`
-  (+ background PDF jobs from `claude/change.txt`, + worksheet edge-trim fix). Deploy the **b** one.
+- Releases made: `paper-analyzer-dist-20261123.zip` (today's GitLab commit) and `paper-analyzer-dist-20261123b.zip`
+  (+ background PDF jobs from `claude/change.txt`, + worksheet edge-trim fix). The **b** one is DEPLOYED (user, by 2026-11-26).
 
 ## Open items
 - Owner: re-upload 2 Edexcel Maths folders; send the 2 correct IAL mark schemes.

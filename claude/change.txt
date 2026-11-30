@@ -1,5 +1,5 @@
 PAPER ANALYZER - PLANNED CHANGE: PDF DOWNLOAD FOR LARGE SELECTIONS
-Written 2026-11-23. Status: BUILT AND TESTED ON DEV 2026-11-23 (release-20261123b.zip); NOT on production until deployed.
+Written 2026-11-23. Status: BUILT AND TESTED ON DEV 2026-11-23 (paper-analyzer-dist-20261123b.zip); NOT on production until deployed.
 
 
 1. THE PROBLEM
