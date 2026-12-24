@@ -526,7 +526,10 @@ export class BankSearchService implements OnModuleInit {
         rows.push(...part.filter((r) => groups.has(`${r.paper_id}|${r.base_number}`)));
       }
       rows.sort((a, b) => (rank.get(`${a.paper_id}|${a.base_number}`) ?? 1e9) - (rank.get(`${b.paper_id}|${b.base_number}`) ?? 1e9) || a.sort_order - b.sort_order);
-      return { ids: rows.slice(0, IDS_MAX).map((r) => String(r.id)), capped: rows.length > IDS_MAX };
+      const kept = rows.slice(0, IDS_MAX);
+      // other: the parts that only came along with their question (they don't match the filters themselves)
+      const matched = new Set(hit.map((r) => r.id));
+      return { ids: kept.map((r) => String(r.id)), other: kept.filter((r) => !matched.has(r.id)).map((r) => String(r.id)), capped: rows.length > IDS_MAX };
     });
   }
 

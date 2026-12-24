@@ -1,6 +1,8 @@
+import { Fragment, useEffect, useState } from "react";
 import { MathText } from "@/components/math-text";
 import { fileUrl, sourceLine, type PaperMeta } from "@/lib/api";
 import { baseNumber, groupKeyOf, type BankEntry } from "@/lib/question-bank";
+import { cn } from "@/lib/utils";
 
 /**
  * Worksheet PDF that looks like the real paper: every question part is the original crop from the paper,
@@ -79,7 +81,8 @@ function isPaperNumbered(q: { meta: PaperMeta }) {
   return /aqa/i.test(`${q.meta.board} ${q.meta.curriculum}`);
 }
 
-type Mode = "none" | "end" | "only";
+/** inline = each question's answer right after the question */
+type Mode = "none" | "end" | "only" | "inline";
 
 interface WholeQuestion {
   key: string;
@@ -87,6 +90,10 @@ interface WholeQuestion {
   base: string;
   parts: BankEntry[];
   marks: number;
+  /** printed number: 1, 2, 3 … (or 1.1, 1.2 … for a similar question added after question 1) */
+  label: string;
+  /** a similar question: the printed number of the question it was added for */
+  similarTo?: string;
 }
 
 /** Selected parts -> whole questions (Q17 with all its parts), in the order the teacher picked them. */
@@ -95,14 +102,345 @@ export function toWholeQuestions(items: BankEntry[]): WholeQuestion[] {
   for (const e of items) {
     const k = groupKeyOf(e);
     let q = map.get(k);
-    if (!q) map.set(k, (q = { key: k, meta: e.meta, base: baseNumber(e.question.number), parts: [], marks: 0 }));
+    if (!q) map.set(k, (q = { key: k, meta: e.meta, base: baseNumber(e.question.number), parts: [], marks: 0, label: "" }));
     q.parts.push(e);
   }
-  for (const q of map.values()) {
+  const out = [...map.values()];
+  out.forEach((q, i) => {
     q.parts.sort((a, b) => a.order - b.order);
     q.marks = q.parts.reduce((s, p) => s + (p.question.marks ?? 0), 0);
-  }
-  return [...map.values()];
+    q.label = String(i + 1);
+  });
+  return out;
+}
+
+/** The number a question shows: always our 1, 2, 3 … (1.1 … for similar), AQA too (its boxes are redrawn with our number). */
+function shownNumber(q: WholeQuestion): string {
+  return q.label;
+}
+
+/** An AQA label as printed ("07.1", "7", "12") with our number instead of the paper's: "01.1" (two digits stay two). */
+function aqaRelabel(t: string, n: string): string {
+  const s = t.trim();
+  const pad = /^\*?0/.test(s) || /^\*?\d{1,2}\./.test(s);
+  return s.replace(/^\*?(\d{1,2})/, () => (pad && /^\d$/.test(n) ? n.padStart(2, "0") : n));
+}
+
+// ---------------------------------------------------------------- AQA number boxes
+
+/**
+ * AQA / Oxford AQA print each number in little square boxes ("0 3", "0 3 . 1") in a column left of the text; AQA Maths a
+ * plain bold "3". Not every picture has these positions saved, so the print page finds them itself: in the column
+ * between 0.072 and 0.165 of the page width (only the number boxes are printed there) every block of dark rows is one
+ * label. kind: "stem" = the question's own number (two boxes), "part" = a part ("0 3 . 1", three boxes), "plain" = a
+ * plain number. All values are fractions of the page.
+ */
+interface NumMark {
+  top: number;
+  h: number;
+  left: number;
+  right: number;
+  kind: "stem" | "part" | "plain";
+}
+const COL_A = 0.072;
+const COL_B = 0.165;
+/** a little to the right of the column, so the last box's right edge is found too */
+const COL_C = 0.19;
+const scans = new Map<string, Promise<NumMark[] | null>>();
+const pendingScans = new Set<Promise<unknown>>();
+
+/** Resolves when every number-box scan started so far is finished (the PDF waits for it). */
+export async function worksheetScansDone(): Promise<void> {
+  while (pendingScans.size) await Promise.all([...pendingScans]);
+}
+
+type Crop = NonNullable<BankEntry["question"]["crops"]>[number];
+
+function scanNumbers(c: Crop): Promise<NumMark[] | null> {
+  const key = c.path!;
+  let job = scans.get(key);
+  if (job) return job;
+  job = new Promise<NumMark[] | null>((resolve) => {
+    const img = new Image();
+    // a separate copy of the picture, read with permission (CORS); if that is refused, the paper's numbers just stay
+    img.crossOrigin = "anonymous";
+    img.onerror = () => resolve(null);
+    img.onload = () => {
+      try {
+        const b = c.box;
+        const pw = img.naturalWidth / (b.x1 - b.x0);
+        const ph = img.naturalHeight / (b.y1 - b.y0);
+        const xa = Math.max(0, Math.round((COL_A - b.x0) * pw));
+        const xb = Math.min(img.naturalWidth, Math.round((COL_B - b.x0) * pw));
+        const xc = Math.min(img.naturalWidth, Math.round((COL_C - b.x0) * pw));
+        const H = img.naturalHeight;
+        if (xb - xa < 10) return resolve([]);
+        const W = xc - xa;
+        const cv = document.createElement("canvas");
+        cv.width = W;
+        cv.height = H;
+        const ctx = cv.getContext("2d", { willReadFrequently: true })!;
+        ctx.drawImage(img, xa, 0, W, H, 0, 0, W, H);
+        const data = ctx.getImageData(0, 0, W, H).data;
+        const dark = (x: number, y: number) => {
+          const o = (y * W + x) * 4;
+          return data[o] * 0.3 + data[o + 1] * 0.59 + data[o + 2] * 0.11 < 140;
+        };
+        const gap = Math.max(2, Math.round(0.001 * ph));
+        const out: NumMark[] = [];
+        let cur: { y0: number; y1: number; l: number; r: number } | null = null;
+        const flush = () => {
+          if (!cur) return;
+          const hFr = (cur.y1 - cur.y0 + 1) / ph;
+          // the last box's right edge: the right-most line that runs (nearly) the label's full height, i.e. a box border
+          // (never the text after it, which on some papers starts right next to the boxes)
+          const fullRun = (x: number) => {
+            let best = 0;
+            for (let y = cur!.y0, run = 0; y <= cur!.y1; y++) {
+              run = dark(x, y) ? run + 1 : 0;
+              best = Math.max(best, run);
+            }
+            return best >= 0.8 * (cur!.y1 - cur!.y0 + 1);
+          };
+          let r = cur.r;
+          for (let x = cur.l; x < W; x++) if (fullRun(x)) r = x;
+          const left = b.x0 + (xa + cur.l) / pw;
+          const right = b.x0 + (xa + r + 1) / pw;
+          // a box: its left border is dark (nearly) all the way down; a graph or table reaching into the column is not
+          let border = 0;
+          for (let x = cur.l; x <= cur.l + Math.max(3, Math.round(0.003 * pw)) && x < W; x++) {
+            let run = 0;
+            for (let y = cur.y0; y <= cur.y1; y++) {
+              run = dark(x, y) ? run + 1 : 0;
+              border = Math.max(border, run);
+            }
+          }
+          const boxed = border >= 0.8 * (cur.y1 - cur.y0 + 1);
+          // a tiny speck is no number; something taller than a box is not a label (a figure reaching into the column)
+          if (hFr >= 0.013 && hFr <= 0.03 && boxed) out.push({ top: b.y0 + cur.y0 / ph, h: hFr, left, right, kind: right - left > 0.075 ? "part" : "stem" });
+          else if (hFr >= 0.004 && hFr < 0.013) out.push({ top: b.y0 + cur.y0 / ph, h: hFr, left, right: b.x0 + (xa + cur.r + 1) / pw, kind: "plain" });
+          cur = null;
+        };
+        for (let y = 0; y < H; y++) {
+          let l = -1;
+          let r = -1;
+          for (let x = 0; x < xb - xa; x++)
+            if (dark(x, y)) {
+              if (l < 0) l = x;
+              r = x;
+            }
+          if (l < 0) {
+            if (cur && y - cur.y1 > gap) flush();
+            continue;
+          }
+          if (cur && y - cur.y1 <= gap) cur = { y0: cur.y0, y1: y, l: Math.min(cur.l, l), r: Math.max(cur.r, r) };
+          else {
+            flush();
+            cur = { y0: y, y1: y, l, r };
+          }
+        }
+        flush();
+        resolve(out);
+      } catch {
+        resolve(null); // the picture could not be read (no permission): keep the paper's numbers
+      }
+    };
+    img.src = fileUrl(key);
+  });
+  scans.set(key, job);
+  pendingScans.add(job);
+  void job.finally(() => pendingScans.delete(job!));
+  return job;
+}
+
+/**
+ * AQA mark scheme rows: the number ("03.5") is in the table's first column, between its left border and the first column
+ * line. Those two lines are found (columns dark nearly top to bottom); each block of text rows between them is one label.
+ * Values are fractions of the picture (0-1).
+ */
+interface MsMark {
+  top: number;
+  h: number;
+  left: number;
+  right: number;
+}
+const msScans = new Map<string, Promise<MsMark[] | null>>();
+
+function scanMsNumbers(c: MsCrop): Promise<MsMark[] | null> {
+  const key = c.path!;
+  let job = msScans.get(key);
+  if (job) return job;
+  job = new Promise<MsMark[] | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onerror = () => resolve(null);
+    img.onload = () => {
+      try {
+        const W = img.naturalWidth;
+        const H = img.naturalHeight;
+        const cw = Math.round(W * 0.3); // the first column is well inside the left 30 %
+        const cv = document.createElement("canvas");
+        cv.width = cw;
+        cv.height = H;
+        const ctx = cv.getContext("2d", { willReadFrequently: true })!;
+        ctx.drawImage(img, 0, 0, cw, H, 0, 0, cw, H);
+        const data = ctx.getImageData(0, 0, cw, H).data;
+        const dark = (x: number, y: number) => {
+          const o = (y * cw + x) * 4;
+          return data[o] * 0.3 + data[o + 1] * 0.59 + data[o + 2] * 0.11 < 140;
+        };
+        // vertical lines: columns dark for at least 85 % of the height
+        const lines: number[] = [];
+        for (let x = 0; x < cw; x++) {
+          let n = 0;
+          for (let y = 0; y < H; y++) if (dark(x, y)) n++;
+          if (n >= 0.85 * H && (lines.length === 0 || x - lines[lines.length - 1] > 3)) lines.push(x);
+        }
+        if (lines.length < 2) return resolve([]);
+        // the left border may be missing in a crop: then the first line found is the column line
+        const [a, bLine] = lines[0] < 0.04 * W ? [lines[0], lines[1]] : [0, lines[0]];
+        const xa = a + 4;
+        const xb = bLine - 3;
+        if (xb - xa < 8) return resolve([]);
+        // page height in pixels, from the crop's place on its page
+        const pagePx = H / (c.box.y1 - c.box.y0);
+        const gap = Math.max(3, Math.round(0.003 * pagePx));
+        const out: MsMark[] = [];
+        let cur: { y0: number; y1: number; l: number; r: number } | null = null;
+        const flush = () => {
+          if (!cur) return;
+          const hPage = (cur.y1 - cur.y0 + 1) / pagePx;
+          // one line of label text (a horizontal table line is thinner, a block of text taller)
+          if (hPage >= 0.005 && hPage <= 0.02) out.push({ top: cur.y0 / H, h: (cur.y1 - cur.y0 + 1) / H, left: cur.l / W, right: (cur.r + 1) / W });
+          cur = null;
+        };
+        for (let y = 0; y < H; y++) {
+          let l = -1;
+          let r = -1;
+          let n = 0;
+          for (let x = xa; x < xb; x++)
+            if (dark(x, y)) {
+              n++;
+              if (l < 0) l = x;
+              r = x;
+            }
+          // a horizontal table line crosses the whole column: not text
+          if (l < 0 || n > 0.8 * (xb - xa)) {
+            if (cur && y - cur.y1 > gap) flush();
+            continue;
+          }
+          if (cur && y - cur.y1 <= gap) cur = { y0: cur.y0, y1: y, l: Math.min(cur.l, l), r: Math.max(cur.r, r) };
+          else {
+            flush();
+            cur = { y0: y, y1: y, l, r };
+          }
+        }
+        flush();
+        resolve(out);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.src = fileUrl(key);
+  });
+  msScans.set(key, job);
+  pendingScans.add(job);
+  void job.finally(() => pendingScans.delete(job!));
+  return job;
+}
+
+type MsCrop = NonNullable<BankEntry["question"]["msCrops"]>[number];
+
+/** Mark-scheme number labels found in each AQA mark-scheme picture without saved labels (key = picture path). */
+function useMsMarks(crops: MsCrop[]): Map<string, MsMark[] | null> | null {
+  const key = crops.map((c) => c.path).join("|");
+  const [marks, setMarks] = useState<Map<string, MsMark[] | null> | null>(null);
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    const list = key.split("|");
+    const all = Promise.all(list.map((path) => scanMsNumbers(crops.find((c) => c.path === path)!))).then((r) => {
+      if (live) setMarks(new Map(list.map((path, i) => [path, r[i]])));
+    });
+    pendingScans.add(all);
+    void all.finally(() => pendingScans.delete(all));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return key ? marks : null;
+}
+
+/** Number boxes found in each crop of an AQA question (key = picture path); null until scanned / when not AQA. */
+function useNumberMarks(crops: Crop[], on: boolean): Map<string, NumMark[] | null> | null {
+  const key = on ? crops.map((c) => c.path).join("|") : "";
+  const [marks, setMarks] = useState<Map<string, NumMark[] | null> | null>(null);
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    const list = key.split("|");
+    const jobs = list.map((path) => scanNumbers(crops.find((c) => c.path === path)!));
+    const all = Promise.all(jobs).then((r) => {
+      if (live) setMarks(new Map(list.map((path, i) => [path, r[i]])));
+    });
+    pendingScans.add(all);
+    void all.finally(() => pendingScans.delete(all));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return on ? marks : null;
+}
+
+/** The part's place in its question: "3(c)" -> 3 (AQA prints it as "03.3"); null for a question without parts. */
+function partDigit(number: string): number | null {
+  const m = /\(([a-h])\)/.exec(number);
+  return m ? m[1].charCodeAt(0) - 96 : null;
+}
+
+/** Our AQA-style label drawn over the paper's (white patch, then boxed digits like the paper). */
+function AqaLabel({ m, c, text }: { m: NumMark; c: Crop; text: string }) {
+  const hMm = m.h * PAGE_H_MM;
+  const pad = 0.5;
+  const style: React.CSSProperties = {
+    left: `calc(${m.left} * ${PAGE_MM}mm - ${LEFT_MARGIN_MM}mm - ${pad}mm)`,
+    top: `${((m.top - c.box.y0) * PAGE_H_MM - pad).toFixed(2)}mm`,
+    minWidth: `${((m.right - m.left) * PAGE_MM + 2 * pad).toFixed(2)}mm`,
+    height: `${(hMm + 2 * pad).toFixed(2)}mm`,
+    padding: `${pad}mm`,
+  };
+  if (m.kind === "plain")
+    return (
+      <span className="ws-aqa-num ws-aqa-plain" style={{ ...style, fontSize: `${(hMm / 0.72).toFixed(2)}mm` }}>
+        {text}
+      </span>
+    );
+  // boxes: every digit (or character) in its own square, a dot between the question and the part
+  const [qn, part] = text.split("|");
+  const box = (ch: string, i: number) => (
+    <span key={i} className="ws-aqa-box" style={{ width: `${hMm.toFixed(2)}mm`, height: `${hMm.toFixed(2)}mm`, fontSize: `${(hMm * 0.62).toFixed(2)}mm` }}>
+      {ch}
+    </span>
+  );
+  const qChars = (/^\d$/.test(qn) ? qn.padStart(2, "0") : qn).split("");
+  return (
+    <span className="ws-aqa-num" style={style}>
+      {qChars.map((ch, i) => (ch === "." ? <span key={i} className="ws-aqa-dot">.</span> : box(ch, i)))}
+      {part != null && (
+        <>
+          <span className="ws-aqa-dot">.</span>
+          {box(part, 99)}
+        </>
+      )}
+    </span>
+  );
+}
+
+/** "Similar to Question 1 · " in front of a similar question's source line. */
+function similarNote(q: WholeQuestion): string {
+  return q.similarTo ? `Similar to Question ${q.similarTo} · ` : "";
 }
 
 /**
@@ -126,8 +464,37 @@ export function templateFor(items: BankEntry[]): PageTemplate {
   return boards.has("aqa") ? "aqa" : "default";
 }
 
-export function Worksheet({ items, title, answers, typed = false, part }: { items: BankEntry[]; title: string; answers: Mode; typed?: boolean; part?: string | null }) {
+export function Worksheet({
+  items,
+  title,
+  answers,
+  typed = false,
+  part,
+  labels,
+  parentOf,
+  other,
+}: {
+  items: BankEntry[];
+  title: string;
+  answers: Mode;
+  typed?: boolean;
+  part?: string | null;
+  /** with similar questions: printed number of each question (group key) and the question each similar one belongs to */
+  labels?: Map<string, string>;
+  parentOf?: Map<string, string>;
+  /** picked parts that are not in the teacher's filters: printed faded, with a small "Not in your filter" tag */
+  other?: Set<string>;
+}) {
   const questions = toWholeQuestions(items);
+  if (labels) {
+    const byKey = new Map(questions.map((q) => [q.key, q]));
+    for (const q of questions) q.label = labels.get(q.key) ?? q.label;
+    for (const q of questions) {
+      const parent = parentOf?.get(q.key);
+      const pq = parent ? byKey.get(parent) : undefined;
+      if (pq) q.similarTo = shownNumber(pq);
+    }
+  }
   const template = templateFor(items);
   // answer pages are always portrait like the question pages (past-paper rows are scaled to the page width)
   const msLandscape = false;
@@ -162,8 +529,18 @@ export function Worksheet({ items, title, answers, typed = false, part }: { item
           {part !== "questions" && <Cover title={title} questions={questions} total={total} />}
           {part !== "cover" && (
           <>
-          {questions.map((q, i) => (
-            <QuestionBlock key={q.key} q={q} n={i + 1} typed={typed} />
+          {questions.map((q) => (
+            <div key={q.key}>
+              <QuestionBlock q={q} n={q.label} typed={typed} other={other} />
+              {/* answers after each question: that question's mark scheme straight under it */}
+              {answers === "inline" && (
+                <div className="ws-inline-ans">
+                  {/* the same number as the answer rows under it (typed: our numbers; original crops: AQA keeps the paper's) */}
+                  <p className="ws-inline-head">Answer: Question {typed ? q.label : shownNumber(q)}</p>
+                  {typed ? <MarkScheme questions={[q]} /> : <MarkSchemeCrops questions={[q]} landscape={false} />}
+                </div>
+              )}
+            </div>
           ))}
           <p className="ws-end">TOTAL FOR WORKSHEET = {total} MARKS</p>
           </>
@@ -303,20 +680,29 @@ function Cover({ title, questions, total }: { title: string; questions: WholeQue
   );
 }
 
-function QuestionBlock({ q, n, typed }: { q: WholeQuestion; n: number; typed: boolean }) {
+/** The small tag over a part that is not in the teacher's filters ("(a) · Not in your filter"). */
+function OtherTag({ p, base }: { p: BankEntry; base: string }) {
+  const lab = partLabel(p.question.number, base);
+  return <p className="ws-other-tag">{lab ? `${lab} · ` : ""}Not in your filter</p>;
+}
+
+function QuestionBlock({ q, n, typed, other }: { q: WholeQuestion; n: string; typed: boolean; other?: Set<string> }) {
   const cropped = !typed && q.parts.every((p) => (p.question.crops ?? []).some((c) => c.path));
   // KS3 pages are laid out wider than the A-level ones (content reaches past the usual border): no edge trim there
   const noClip = /^KS3$/i.test(q.meta.board);
-  // AQA and Oxford AQA keep the paper's own question numbers everywhere ("0 7 . 1", the mark scheme's "07.1"): the digits that
-  // were whited out in a picture are written back as printed, so the question, its parts and its answers always agree.
+  // AQA and Oxford AQA: the paper's number boxes ("0 7 . 1") are found in each picture and redrawn with OUR number
+  // ("0 1 . 1"); the mark scheme's "07.1" becomes "01.1" too. If a picture can't be read, its own number stays (the
+  // number in the margin still says which question it is).
   const paperNo = isPaperNumbered(q);
-  const label = paperNo ? q.base : String(n);
+  const label = n;
   const tail = (
     <>
       <p className="ws-total">
         (Total for Question {label} = {q.marks} mark{q.marks === 1 ? "" : "s"})
       </p>
-      <p className="ws-source">Source: {sourceLine(q.meta, q.base)}</p>
+      <p className="ws-source">
+        {similarNote(q)}Source: {sourceLine(q.meta, q.base)}
+      </p>
     </>
   );
   // parts printed as one block on the paper ("(a) Find (i) … (ii) … (iii) …") can share one identical crop: print it once
@@ -345,15 +731,47 @@ function QuestionBlock({ q, n, typed }: { q: WholeQuestion; n: number; typed: bo
   const pitchMm = lastCrop?.box.rules ? lastCrop.box.rules.pitch * lastMm : 0;
   const trimMm = pitchMm > 0 && overflowMm > 0 && overflowMm <= TRIM_OK_MM ? Math.ceil(overflowMm / pitchMm) * pitchMm : 0;
   const splitLast = !!lastCrop?.box.rules && trimMm === 0 && overflowMm > 0;
+  const marks = useNumberMarks(
+    crops.map(({ c }) => c),
+    cropped && paperNo,
+  );
+  // which label each found box gets: the question's number, or number + the part's place ("0 1 . 3")
+  const aqaText = new Map<string, string[]>();
+  if (marks) {
+    for (const { p, c } of crops) {
+      const found = marks.get(c.path!);
+      if (!found) continue;
+      const keep = found.filter((m) => m.kind !== "plain" || (c === p.question.crops?.find((x) => x.path) && m.top - c.box.y0 < 0.03 && m.left < 0.1));
+      // only boxes kept are redrawn (the list is replaced in place)
+      found.splice(0, found.length, ...keep);
+      let d = partDigit(p.question.number);
+      let usedPart = false;
+      aqaText.set(
+        c.path!,
+        found.map((m) => {
+          if (m.kind !== "part" || d == null) return n;
+          const t = `${n}|${usedPart ? ++d : d}`;
+          usedPart = true;
+          return t;
+        }),
+      );
+    }
+  }
+  // the paper's boxes were found and redrawn: our old single number (and the paper's written-back digit) are not needed
+  const redrawn = (path: string) => !!marks?.get(path);
   return (
     <section className="ws-q">
       {cropped ? (
         // A question may run over pages between its crops (no half-empty pages); the number rides on the first
         // crop and the Total line on the last one, so neither is ever left alone on a page.
-        crops.map(({ p, c, k }, i) => (
+        crops.map(({ p, c, k }, i) => {
+          const off = !!other?.has(p.question.id);
+          return (
+          <Fragment key={`${p.question.id}-${k}`}>
+          {/* a part not in the filters: a small tag above it, and its picture printed lighter */}
+          {off && k === 0 && <OtherTag p={p} base={q.base} />}
           <div
-            key={`${p.question.id}-${k}`}
-            className={i === 0 ? "ws-first" : "ws-keep"}
+            className={cn(i === 0 ? "ws-first" : "ws-keep", off && "ws-other")}
             style={{ position: "relative", ...(i === crops.length - 1 && splitLast ? { breakInside: "auto" as const } : {}) }}
           >
             {c.box.qmark &&
@@ -388,17 +806,20 @@ function QuestionBlock({ q, n, typed }: { q: WholeQuestion; n: number; typed: bo
               </span>
             )}
             {/* KS3 pictures keep the paper's own printed number (it is not whited out): don't print a second one on top */}
-            {i === 0 && !/^KS3$/i.test(q.meta.board) && !(paperNo && !c.box.num) && (
-              <span className="ws-num" style={numberStyle(q)}>
-                {paperNo ? (c.box.num?.t ?? q.base) : n}
+            {/* our number in the margin, outside the page border: always there, whatever the picture shows */}
+            {i === 0 && <span className="ws-margin-num">Q{n}</span>}
+            {i === 0 && !/^KS3$/i.test(q.meta.board) && !(paperNo && (!c.box.num || redrawn(c.path!))) && (
+              <span className={!paperNo && n.includes(".") ? "ws-num ws-num-sim" : "ws-num"} style={numberStyle(q)}>
+                {paperNo ? aqaRelabel(c.box.num?.t ?? q.base, n) : n}
               </span>
             )}
             {/* a later part whose own number was whited out too (AQA "0 1 . 2"): our number goes back there, no blank digit */}
-            {i > 0 && k === 0 && c.box.num && (
-              <span className="ws-num" style={numberStyleOf(c.box)}>
-                {paperNo ? (c.box.num.t ?? q.base) : n}
+            {i > 0 && k === 0 && c.box.num && !redrawn(c.path!) && (
+              <span className={!paperNo && n.includes(".") ? "ws-num ws-num-sim" : "ws-num"} style={numberStyleOf(c.box)}>
+                {paperNo ? aqaRelabel(c.box.num.t ?? q.base, n) : n}
               </span>
             )}
+            {marks?.get(c.path!)?.map((m, mi) => <AqaLabel key={`aqa${mi}`} m={m} c={c} text={aqaText.get(c.path!)?.[mi] ?? n} />)}
             {i === crops.length - 1 && splitLast ? (
               <SplitCrop c={c} alt={`Question ${n}, part ${p.question.number}`} noClip={noClip} />
             ) : i === crops.length - 1 && trimMm > 0 ? (
@@ -420,10 +841,12 @@ function QuestionBlock({ q, n, typed }: { q: WholeQuestion; n: number; typed: bo
             )}
             {i === crops.length - 1 && tail}
           </div>
-        ))
+          </Fragment>
+          );
+        })
       ) : (
         // Normal format (or no crop yet): our text in the paper's layout
-        <TypedQuestion q={q} n={n} tail={tail} />
+        <TypedQuestion q={q} n={n} tail={tail} other={other} />
       )}
     </section>
   );
@@ -496,7 +919,7 @@ function answerLines(marks: number | null, isMcq: boolean): number {
 }
 
 /** Normal format: one question in the paper's layout, from our own text. */
-function TypedQuestion({ q, n, tail }: { q: WholeQuestion; n: number; tail: React.ReactNode }) {
+function TypedQuestion({ q, n, tail, other }: { q: WholeQuestion; n: string; tail: React.ReactNode; other?: Set<string> }) {
   // a figure used by several parts is stored on each of them: the whole question prints it once (at its first part)
   const shownFig = new Set<string>();
   const firstShow = (img: { page: number; box: { x0: number; y0: number; x1: number; y1: number } }) => {
@@ -516,8 +939,9 @@ function TypedQuestion({ q, n, tail }: { q: WholeQuestion; n: number; tail: Reac
         const measured = isMcq ? [] : (p.question.crops ?? []).map((c) => c.box.space).filter((sp): sp is NonNullable<typeof sp> => !!sp && (!!sp.lines || !!sp.blank));
         const last = pi === q.parts.length - 1;
         return (
-          <div key={p.question.id} className={pi === 0 ? "ws-first ws-t-part" : "ws-t-part"}>
+          <div key={p.question.id} className={cn(pi === 0 ? "ws-first ws-t-part" : "ws-t-part", other?.has(p.question.id) && "ws-other")}>
             {pi === 0 && <span className="ws-num ws-num-typed">{n}</span>}
+            {other?.has(p.question.id) && <OtherTag p={p} base={q.base} />}
             {segs.map((x, k) =>
               x.label ? (
                 // "(a) (i)" or a lone "(ii)" sits one step further in, like the paper
@@ -579,10 +1003,10 @@ function TypedQuestion({ q, n, tail }: { q: WholeQuestion; n: number; tail: Reac
  * Answers as a mark-scheme table, like the paper's mark scheme: one table per question with the grey
  * "Question Number | Answer | Mark" header, a row per part, then "(Total for Question n = X marks)".
  */
-function MarkScheme({ questions, startAt = 1 }: { questions: WholeQuestion[]; startAt?: number }) {
+function MarkScheme({ questions }: { questions: WholeQuestion[] }) {
   return (
     <div className="ws-ms">
-      {questions.map((q, i) => (
+      {questions.map((q) => (
         <section key={q.key} className="ws-ms-q">
           <table>
             <thead>
@@ -602,7 +1026,7 @@ function MarkScheme({ questions, startAt = 1 }: { questions: WholeQuestion[]; st
                 return (
                   <tr key={p.question.id}>
                     <td className="ws-ms-num">
-                      {startAt + i}
+                      {q.label}
                       {partLabel(p.question.number, q.base).replace(/\s+/g, "")}
                     </td>
                     <td className="ws-ms-ans">
@@ -623,9 +1047,11 @@ function MarkScheme({ questions, startAt = 1 }: { questions: WholeQuestion[]; st
             </tbody>
           </table>
           <p className="ws-ms-total">
-            (Total for Question {startAt + i} = {q.marks} mark{q.marks === 1 ? "" : "s"})
+            (Total for Question {q.label} = {q.marks} mark{q.marks === 1 ? "" : "s"})
           </p>
-          <p className="ws-source">Source: {sourceLine(q.meta, q.base)}</p>
+          <p className="ws-source">
+            {similarNote(q)}Source: {sourceLine(q.meta, q.base)}
+          </p>
         </section>
       ))}
     </div>
@@ -644,12 +1070,15 @@ const PORTRAIT_MS_MM = 180;
  * landscape pages like the real mark scheme, at its real size. A question missing a crop falls back to the table.
  */
 function MarkSchemeCrops({ questions, landscape }: { questions: WholeQuestion[]; landscape: boolean }) {
+  // AQA: mark-scheme pictures without saved number positions: find the "03.5" labels, to write ours over them
+  const aqaMs = questions.filter(isPaperNumbered).flatMap((q) => q.parts.flatMap((p) => (p.question.msCrops ?? []).filter((c) => c.path && !c.box.labels && !c.box.num)));
+  const msMarks = useMsMarks(aqaMs);
   return (
     <div className="ws-ms">
-      {questions.map((q, i) => {
-        const n = i + 1;
+      {questions.map((q) => {
+        const n = q.label;
         const cropped = q.parts.every((p) => (p.question.msCrops ?? []).some((c) => c.path));
-        if (!cropped) return <MarkScheme key={q.key} questions={[q]} startAt={n} />;
+        if (!cropped) return <MarkScheme key={q.key} questions={[q]} />;
         const first = q.parts[0].question.msCrops![0].box;
         const pw = first.pw ?? 297;
         const ph = first.ph ?? 210;
@@ -679,7 +1108,7 @@ function MarkSchemeCrops({ questions, landscape }: { questions: WholeQuestion[];
                   // the paper printed just "3" above a separate "(a)" row: our number replaces only that, or "(a)" would show twice
                   const digitsOnly = num?.t != null && /^\*?\d{1,2}\.?$/.test(num.t.trim());
                   // AQA / Oxford AQA: the label goes back exactly as printed ("07.1"), so it matches the question's own numbers
-                  const label = isPaperNumbered(q) && num?.t ? num.t.trim() : digitsOnly ? `${n}${num!.t!.trim().endsWith(".") ? "." : ""}` : `${n}${partLabel(p.question.number, q.base).replace(/\s+/g, "")}`;
+                  const label = isPaperNumbered(q) && num?.t ? aqaRelabel(num.t, n) : digitsOnly ? `${n}${num!.t!.trim().endsWith(".") ? "." : ""}` : `${n}${partLabel(p.question.number, q.base).replace(/\s+/g, "")}`;
                   // a label with brackets measures bracket-top to bracket-bottom (~0.92 of the font size); digits ~0.66
                   const paren = label.includes("(");
                   // the measured ink can include a bit of the table rule next to the number: no taller than a real digit / bracket
@@ -693,6 +1122,35 @@ function MarkSchemeCrops({ questions, landscape }: { questions: WholeQuestion[];
                       {pi === 0 && k === 0 && b.head && b.y1 - b.y0 <= 0.8 && <img className="ws-crop" src={fileUrl(b.head)} alt="" style={{ width: width(b) }} />}
                       <div className="ws-msq-cell">
                         <img className="ws-crop" src={fileUrl(c.path!)} alt={`Mark scheme for question ${n} ${p.question.number}`} style={{ width: width(b) }} />
+                        {/* AQA: the mark scheme's own "03.5" covered, ours ("01.5") written there */}
+                        {(() => {
+                          const found = isPaperNumbered(q) ? msMarks?.get(c.path!) : null;
+                          if (!found?.length) return null;
+                          let d = partDigit(p.question.number);
+                          const qn = /^\d$/.test(n) ? n.padStart(2, "0") : n;
+                          const cw = (b.x1 - b.x0) * pw * scale;
+                          const chh = (b.y1 - b.y0) * ph * scale;
+                          const fontH = Math.min(...found.map((m) => m.h)) * chh;
+                          return found.map((m, mi) => {
+                            const text = d == null ? qn : `${qn}.${mi === 0 ? d : ++d}`;
+                            const hMm = m.h * chh;
+                            return (
+                              <span
+                                key={`a${mi}`}
+                                className="ws-msq-num ws-aqa-ms"
+                                style={{
+                                  left: mm(m.left * cw - 0.6),
+                                  top: mm(m.top * chh - 0.6),
+                                  minWidth: mm((m.right - m.left) * cw + 1.2),
+                                  height: mm(hMm + 1.2),
+                                  fontSize: mm(fontH / 0.72),
+                                }}
+                              >
+                                {text}
+                              </span>
+                            );
+                          });
+                        })()}
                         {b.labels?.map((l, li) => (
                           <span
                             key={`l${li}`}
@@ -703,7 +1161,7 @@ function MarkSchemeCrops({ questions, landscape }: { questions: WholeQuestion[];
                               fontSize: mm(LABEL_EM * ph * scale),
                             }}
                           >
-                            {l.q && !isPaperNumbered(q) ? `${n}${l.t.replace(/^\*?\d{1,2}\.?/, (d) => (d.endsWith(".") ? "." : ""))}` : l.t}
+                            {!l.q ? l.t : isPaperNumbered(q) ? aqaRelabel(l.t, n) : `${n}${l.t.replace(/^\*?\d{1,2}\.?/, (d) => (d.endsWith(".") ? "." : ""))}`}
                           </span>
                         ))}
                         {num &&
@@ -717,7 +1175,7 @@ function MarkSchemeCrops({ questions, landscape }: { questions: WholeQuestion[];
                                 fontSize: mm(size),
                               }}
                             >
-                              {`${n}${m.t.trim().replace(/^\*?\d{1,2}\.?/, (d) => (d.endsWith(".") ? "." : ""))}`}
+                              {isPaperNumbered(q) ? aqaRelabel(m.t, n) : `${n}${m.t.trim().replace(/^\*?\d{1,2}\.?/, (d) => (d.endsWith(".") ? "." : ""))}`}
                             </span>
                           ))}
                         {num && (
@@ -738,10 +1196,10 @@ function MarkSchemeCrops({ questions, landscape }: { questions: WholeQuestion[];
                       {lastRow && (
                         <>
                           <p className="ws-ms-total" style={{ width: width(first) }}>
-                            (Total for Question {isPaperNumbered(q) ? q.base : n} = {q.marks} mark{q.marks === 1 ? "" : "s"})
+                            (Total for Question {n} = {q.marks} mark{q.marks === 1 ? "" : "s"})
                           </p>
                           <p className="ws-source" style={{ width: width(first) }}>
-                            Source: {sourceLine(q.meta, q.base)}
+                            {similarNote(q)}Source: {sourceLine(q.meta, q.base)}
                           </p>
                         </>
                       )}
@@ -761,7 +1219,7 @@ function MarkSchemeCrops({ questions, landscape }: { questions: WholeQuestion[];
 const PLAIN_CSS = `
 @page { size: A4; margin: 12mm 10mm 16mm 10mm; }
 @media print {
-  .ws-plain.ws-doc { width: 190mm; }
+  .ws-plain.ws-doc { width: 190mm; padding-left: 0; }
   .ws-plain .ws-pages { width: 190mm; }
   .ws-plain .ws-answers-head { margin: 0; }
   /* the cover printed on its own: no page break after it (that left a blank page) */
@@ -774,14 +1232,14 @@ const PLAIN_CSS = `
 const LANDSCAPE_CSS = `
 @page { size: A4 landscape; margin: 10mm; }
 @media print {
-  .ws-landscape.ws-doc { width: 277mm; }
+  .ws-landscape.ws-doc { width: 277mm; padding-left: 0; }
   .ws-landscape .ws-pages { width: 277mm; }
   .ws-landscape .ws-answers-head { margin: 0; }
 }
 `;
 
 const WORKSHEET_CSS = `
-@page { size: A4; margin: 7mm 2mm 14mm 10mm; }
+@page { size: A4; margin: 7mm 2mm 14mm 3mm; }
 .ws-frame, .ws-strip, .ws-note { display: none; }
 .ws-pages { border-collapse: collapse; width: 100%; }
 .ws-pages td { padding: 0; }
@@ -820,6 +1278,21 @@ const WORKSHEET_CSS = `
 /* the rule under each question starts at the number column, inside the page border (like the paper) */
 .ws-q::after { content: ""; display: block; margin: 2mm 0 0 3mm; border-bottom: 1px solid #000; }
 .ws-num { position: absolute; top: 0.2mm; font: 700 12pt "Times New Roman", Times, serif; line-height: 1; }
+/* a similar question's "1.1" is wider than the paper's own number: a bit smaller and further left, clear of the text */
+/* a part not in the teacher's filters: lighter, with a small tag above it (the number and Total line stay dark) */
+/* our number in the left margin, outside the page border (safety: always the right number) */
+.ws-margin-num { position: absolute; left: -6.5mm; top: 0.3mm; font: 700 8.5pt Arial, sans-serif; color: #000; white-space: nowrap; z-index: 3; }
+/* AQA: the paper's number boxes covered and redrawn with our number */
+.ws-aqa-num { position: absolute; z-index: 3; display: inline-flex; align-items: center; gap: 0.9mm; background: #fff; box-sizing: border-box; }
+.ws-aqa-box { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; border: 0.45mm solid #000; font-family: Arial, sans-serif; font-weight: 700; line-height: 1; }
+.ws-aqa-dot { font: 700 11pt Arial, sans-serif; line-height: 1; align-self: flex-end; margin: 0 -0.3mm; }
+.ws-aqa-plain { font-family: Arial, sans-serif; font-weight: 700; line-height: 1; align-items: flex-start; }
+.ws-msq-num.ws-aqa-ms { background: #fff; padding: 0.6mm; box-sizing: border-box; font-family: Arial, sans-serif; font-weight: 700; line-height: 1; white-space: nowrap; }
+.ws-other-tag { break-after: avoid; margin: 1mm 0 0.6mm 3mm; font: italic 8.5pt Arial, sans-serif; color: #777; }
+.ws-other img.ws-crop { opacity: 0.45; }
+.ws-t-part > .ws-other-tag { margin-left: 12mm; } /* typed: clear of the question number */
+.ws-t-part.ws-other > :not(.ws-num):not(.ws-other-tag):not(.ws-total):not(.ws-source) { opacity: 0.45; }
+.ws-num.ws-num-sim { transform: translateX(-3mm) scale(0.85); transform-origin: left top; }
 .ws-crop { display: block; height: auto; break-inside: avoid; }
 .ws-total { break-before: avoid; text-align: right; font-weight: 700; margin: 1mm 0 0; font-size: 11pt; }
 .ws-source { text-align: right; font: 8.5pt "Times New Roman", Times, serif; color: #666; margin: 0.5mm 0 0; }
@@ -857,6 +1330,8 @@ const WORKSHEET_CSS = `
 .ws-msq-cell { position: relative; }
 .ws-msq-num { position: absolute; font-family: "Times New Roman", Times, serif; font-weight: 700; line-height: 1; white-space: nowrap; }
 .ws-answers { break-before: page; }
+.ws-inline-ans { margin: 3mm 0 6mm; }
+.ws-inline-head { break-after: avoid; font: 700 10.5pt "Times New Roman", Times, serif; margin: 0 5mm 1.5mm 3mm; padding-top: 1.5mm; border-top: 0.3mm dashed #888; }
 .ws-answers h2, .ws-answers-head h1 { font: 700 16pt "Times New Roman", Times, serif; border-bottom: 2px solid #000; padding-bottom: 2mm; margin: 0 0 4mm; }
 .ws-answers-head p { font: 11pt "Times New Roman", Times, serif; color: #444; margin: -2mm 0 5mm; }
 .ws-muted { color: #777; }
@@ -866,18 +1341,19 @@ const WORKSHEET_CSS = `
   /* the app reserves a scrollbar gutter and clips sideways overflow: neither applies on paper */
   html { scrollbar-gutter: auto !important; }
   body { overflow: visible !important; }
-  /* printable area: page x 10–208mm, y 7–283mm (see pdf.service margins) */
-  .ws-doc { margin: 0; width: 198mm; }
+  /* printable area: page x 3–208mm, y 7–283mm (see pdf.service margins); the content starts 7 mm in (page x 10mm) so
+     our question number fits in the margin left of the page border */
+  .ws-doc { margin: 0; width: 205mm; padding-left: 7mm; box-sizing: border-box; }
   .ws-pages { width: 190mm; }
   .ws-gap-top { height: 5mm; }
   .ws-gap-bottom { height: 8mm; }
-  .ws-frame { display: block; position: fixed; top: 0; bottom: 5mm; left: 1.5mm; width: 186mm; box-sizing: border-box; border: 0.35mm solid #9a9a9a; border-radius: 3.5mm; pointer-events: none; }
+  .ws-frame { display: block; position: fixed; top: 0; bottom: 5mm; left: 8.5mm; width: 186mm; box-sizing: border-box; border: 0.35mm solid #9a9a9a; border-radius: 3.5mm; pointer-events: none; }
   /* answer pages: keep the text inside the page border */
   .ws-answers > h2, .ws-answers-head { margin-left: 4mm; margin-right: 5mm; }
-  .ws-strip { display: block; position: fixed; top: 0; left: 189.5mm; width: 6.5mm; height: 271mm; pointer-events: none; }
+  .ws-strip { display: block; position: fixed; top: 0; left: 196.5mm; width: 6.5mm; height: 271mm; pointer-events: none; }
   /* AQA pages: a square box and "Do not write outside the box" at the top right, no hatched strip */
   .ws-t-aqa .ws-frame { border-radius: 0; border-color: #4a4a4a; border-width: 0.3mm; }
-  .ws-t-aqa .ws-note { display: block; position: fixed; top: 0.8mm; left: 1.5mm; width: 186mm; box-sizing: border-box; padding-right: 3mm; text-align: right; font: italic 5.5pt Arial, Helvetica, sans-serif; color: #444; pointer-events: none; }
+  .ws-t-aqa .ws-note { display: block; position: fixed; top: 0.8mm; left: 8.5mm; width: 186mm; box-sizing: border-box; padding-right: 3mm; text-align: right; font: italic 5.5pt Arial, Helvetica, sans-serif; color: #444; pointer-events: none; }
   /* the clipped pictures are painted as their own layer: keep our numbers / "continued" labels above them */
   .ws-doc .ws-num, .ws-doc .ws-cont { z-index: 3; }
   /* mixed boards: a plain simple border (no strip, no board-specific marks) */

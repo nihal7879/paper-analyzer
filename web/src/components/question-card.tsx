@@ -71,6 +71,8 @@ export const QuestionCard = memo(function QuestionCard({
   const subtopics = [...new Set(shown.map((p) => p.subtopic).filter(Boolean))];
   // "Add to PDF" always takes the WHOLE question (a, b and c) even when only one part matches the filters.
   const pickIds = ids;
+  // the parts that don't match: the PDF can print them faded with a "Not in your filter" tag, or leave them out
+  const notInFilter = useMemo(() => (partial ? ids.filter((id) => !matched!.has(id)) : []), [partial, ids, matched]);
 
   return (
     <Card className={cn("gap-0 overflow-hidden rounded-[14px] border border-foreground/12 p-0 ring-0", showConfidence && lowConfidence && "ring-2 ring-amber-400/60", className)}>
@@ -84,7 +86,7 @@ export const QuestionCard = memo(function QuestionCard({
               <PaperDownloadMenu meta={meta}>
                 <Download className="size-3.5" /> Full paper
               </PaperDownloadMenu>
-              <SelectButton ids={pickIds} />
+              <SelectButton ids={pickIds} notInFilter={notInFilter} />
             </>
           )}
         </div>
@@ -494,13 +496,13 @@ function SimilarPanel({ list, selectable }: { list: SimilarItem[]; selectable: b
 }
 
 /** Adds / removes the question (all its parts) from the PDF selection (re-renders only this button). */
-function SelectButton({ ids }: { ids: string[] }) {
+function SelectButton({ ids, notInFilter }: { ids: string[]; notInFilter?: string[] }) {
   const on = useAllSelected(ids);
   return (
     <button
       type="button"
       aria-pressed={on}
-      onClick={() => (on ? selection.removeMany(ids) : selection.addMany(ids))}
+      onClick={() => (on ? selection.removeMany(ids) : selection.addMany(ids, notInFilter))}
       className={cn(
         "btn-soft flex h-8 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors active:scale-95",
         on ? "border-primary bg-primary text-primary-foreground" : "border-[color:var(--btn-border)] bg-card text-foreground hover:bg-muted",

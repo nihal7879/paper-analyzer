@@ -393,6 +393,10 @@ export interface PdfRequest {
   title?: string;
   /** "paper" = past-paper style (original crops, border, strip); default = the normal typed layout */
   style?: "normal" | "paper";
+  /** add up to this many similar questions after each selected question (0 / missing = none) */
+  similar?: number;
+  /** selected parts not in the teacher's filters: printed faded with a "Not in your filter" tag */
+  other?: string[];
 }
 
 export function pdfParams(r: PdfRequest): URLSearchParams {
@@ -402,6 +406,8 @@ export function pdfParams(r: PdfRequest): URLSearchParams {
   p.set("answers", r.answers);
   if (r.title?.trim()) p.set("title", r.title.trim());
   if (r.style === "paper") p.set("style", "paper");
+  if (r.similar && r.similar > 0) p.set("similar", String(r.similar));
+  if (r.other?.length) p.set("other", r.other.join(","));
   return p;
 }
 
@@ -421,6 +427,7 @@ export function printPageUrl(r: PdfRequest, job: string | null): string {
   // a big selection's ids would make a web address too long for the server: the print page reads them from the job
   if (job && r.ids?.length) {
     p.delete("ids");
+    p.delete("other");
     p.set("job", job);
   }
   return `/print?${p}&print=1`;
@@ -433,7 +440,25 @@ const PDF_POLL_MS = 2500;
  * request): start a job, ask for its progress every few seconds (onProgress gets the server's message and 0-100),
  * then download the file with a plain link, so it goes straight to disk. The ids go in the body, so any size works.
  */
-export async function downloadPdf(r: PdfRequest, fileName: string, onProgress?: (message: string, percent: number) => void): Promise<void> {
+/** Save a made PDF (its download link) to disk. Must run from a click when it is not the first download of the page. */
+export function savePdfLink(url: string) {
+  const a = document.createElement("a");
+  a.href = url;
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+/**
+ * autoSave false: the PDF is made but not saved; its download link is returned (the caller offers a button, because a
+ * browser blocks a second download that starts without a click, e.g. the separate answer sheet).
+ */
+export async function downloadPdf(
+  r: PdfRequest,
+  fileName: string,
+  onProgress?: (message: string, percent: number) => void,
+  autoSave = true,
+): Promise<string> {
   const call = async (path: string, init?: RequestInit) => {
     let res: Response;
     try {
@@ -463,12 +488,9 @@ export async function downloadPdf(r: PdfRequest, fileName: string, onProgress?: 
     onProgress?.(s.body.message, s.body.percent ?? 0);
     if (s.body.status === "failed") throw new PdfError(s.body.message || "Could not create the PDF", 500, job);
     if (s.body.status === "done" && s.body.token) {
-      const a = document.createElement("a");
-      a.href = `${API_URL}/api/bank/pdf/file/${encodeURIComponent(s.body.token)}`;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      return;
+      const url = `${API_URL}/api/bank/pdf/file/${encodeURIComponent(s.body.token)}`;
+      if (autoSave) savePdfLink(url);
+      return url;
     }
   }
 }

@@ -281,9 +281,11 @@ export class BankController {
    */
   @Post('pdf')
   @HttpCode(200)
-  preparePdf(@Body() body: { ids?: unknown; paper?: string; answers?: string; title?: string; style?: string; fileName?: string }) {
+  preparePdf(@Body() body: { ids?: unknown; paper?: string; answers?: string; title?: string; style?: string; similar?: unknown; other?: unknown; fileName?: string }) {
     const ids = Array.isArray(body?.ids) ? body.ids.map(String).join(',') : undefined;
-    const q: PdfQuery = { ids, paper: body?.paper, answers: body?.answers, title: body?.title, style: body?.style };
+    const other = Array.isArray(body?.other) ? body.other.map(String).join(',') : undefined;
+    const similar = body?.similar != null ? String(body.similar) : undefined;
+    const q: PdfQuery = { ids, paper: body?.paper, answers: body?.answers, title: body?.title, style: body?.style, similar, other };
     const name = (body?.fileName || q.title || q.paper || 'questions').replace(/[^\w .-]+/g, '').trim().slice(0, 100) || 'questions';
     return { job: this.pdf.start(q, name) };
   }
@@ -299,9 +301,9 @@ export class BankController {
   /** The question ids of a PDF job, for the /print page (?job=<id>), instead of a very long web address. */
   @Get('pdf/job/:id/ids')
   pdfJobIds(@Param('id') id: string) {
-    const ids = this.pdf.jobIds(id);
-    if (!ids) throw new NotFoundException('This PDF request has expired. Please download it again.');
-    return { ids };
+    const job = this.pdf.jobIds(id);
+    if (!job) throw new NotFoundException('This PDF request has expired. Please download it again.');
+    return job;
   }
 
   /** The prepared PDF, as a normal file download (the browser saves it straight to disk). */

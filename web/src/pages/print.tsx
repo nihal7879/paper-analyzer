@@ -4,8 +4,9 @@ import { MathText } from "@/components/math-text";
 import { useQuery } from "@tanstack/react-query";
 import { API_URL, fileUrl, sourceLine, type AnswerMode } from "@/lib/api";
 import { useEntries, usePaperEntries } from "@/lib/bank-api";
-import { Worksheet } from "@/components/worksheet";
+import { Worksheet, worksheetScansDone } from "@/components/worksheet";
 import type { BankEntry } from "@/lib/question-bank";
+import { planWithSimilar, similarCandidateIds } from "@/lib/similar-plan";
 
 declare global {
   interface Window {
@@ -30,20 +31,34 @@ export function PrintPage() {
     queryFn: async () => {
       const res = await fetch(`${API_URL}/api/bank/pdf/job/${encodeURIComponent(jobId!)}/ids`);
       if (!res.ok) throw new Error("This PDF request has expired. Please download it again.");
-      return ((await res.json()) as { ids: string[] }).ids;
+      return (await res.json()) as { ids: string[]; other?: string[] };
     },
     enabled: !!jobId,
     staleTime: Infinity,
     retry: 2,
   });
   const urlIds = useMemo(() => (params.get("ids") ?? "").split(",").filter(Boolean), [params]);
-  const idList = jobId ? (job.data ?? []) : urlIds;
+  const idList = jobId ? (job.data?.ids ?? []) : urlIds;
+  // &other=…: picked parts that are not in the teacher's filters (printed faded, with a "Not in your filter" tag)
+  const urlOther = params.get("other");
+  const other = useMemo(() => new Set(jobId ? (job.data?.other ?? []) : (urlOther ?? "").split(",").filter(Boolean)), [jobId, job.data, urlOther]);
 
   // Only the questions in this PDF are asked from the server (selected ids, in order, or one whole paper).
   const paper = usePaperEntries(paperId);
   const picked = useEntries(paperId ? [] : idList);
-  const loading = paper.isLoading || picked.isLoading || (!!jobId && job.isPending);
-  const items = useMemo<BankEntry[]>(() => (paperId ? [...paper.entries].sort((a, b) => a.order - b.order) : picked.entries), [paperId, paper.entries, picked.entries]);
+  // &similar=8: after each picked question, up to 8 of its similar questions (numbered 1.1, 1.2 …; none printed twice)
+  const similarN = paperId ? 0 : Math.max(0, Math.min(10, Number(params.get("similar")) || 0));
+  const candidateIds = useMemo(() => (similarN && !picked.isLoading ? similarCandidateIds(picked.entries) : []), [similarN, picked.isLoading, picked.entries]);
+  const candidates = useEntries(candidateIds);
+  const plan = useMemo(
+    () => (similarN && !picked.isLoading && !candidates.isLoading ? planWithSimilar(picked.entries, candidates.byId, similarN) : null),
+    [similarN, picked.isLoading, picked.entries, candidates.isLoading, candidates.byId],
+  );
+  const loading = paper.isLoading || picked.isLoading || (!!jobId && job.isPending) || (similarN > 0 && !plan);
+  const items = useMemo<BankEntry[]>(
+    () => (paperId ? [...paper.entries].sort((a, b) => a.order - b.order) : (plan?.items ?? picked.entries)),
+    [paperId, paper.entries, picked.entries, plan],
+  );
 
   // worksheets: only the teacher's own title (none if they left it empty)
   const title = params.get("title") || (paperId && items[0] ? sourceLine(items[0].meta) : "");
@@ -80,6 +95,9 @@ export function PrintPage() {
         ),
       );
       await document.fonts.ready;
+      // AQA: the number boxes found in the pictures are redrawn with our numbers; wait for that, then for the redraw
+      await worksheetScansDone();
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
       if (cancelled) return;
       window.__printReady = true;
       if (params.get("print") === "1") setTimeout(() => window.print(), 150);
@@ -93,7 +111,19 @@ export function PrintPage() {
   if (items.length === 0) return <p className="p-10 text-sm">No published questions found for this PDF.</p>;
 
   // Selected questions: a worksheet in the paper's layout. Past-paper style = the original crops; Normal = our text.
-  if (!single) return <Worksheet items={items} title={title} answers={answers === "inline" ? "end" : answers} typed={!paperStyle} part={params.get("part")} />;
+  if (!single)
+    return (
+      <Worksheet
+        items={items}
+        title={title}
+        answers={answers}
+        typed={!paperStyle}
+        part={params.get("part")}
+        labels={plan?.labels}
+        parentOf={plan?.parentOf}
+        other={other}
+      />
+    );
 
   return (
     <div className="print-doc mx-auto max-w-[780px] bg-white px-8 py-8 text-[13px] leading-relaxed text-black">

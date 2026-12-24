@@ -7,21 +7,25 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { downloadPdf, originalPdfUrl, PdfError, printPageUrl, sourceLine, type PaperMeta, type PdfRequest } from "@/lib/api";
+import { downloadPdf, originalPdfUrl, PdfError, printPageUrl, savePdfLink, sourceLine, type PaperMeta, type PdfRequest } from "@/lib/api";
 import type { BankEntry } from "@/lib/question-bank";
 import { groupKeyOf } from "@/lib/question-bank";
-import { selection } from "@/lib/selection";
+import { selection, useSelectionOther } from "@/lib/selection";
+import { SIMILAR_PER_QUESTION } from "@/lib/similar-plan";
 import { cn } from "@/lib/utils";
 
 /** In this dialog the chosen option is filled in, so it is obvious which one is selected. */
 const PICKED = "bg-primary text-primary-foreground shadow-sm hover:text-primary-foreground";
 
 /** The teacher chooses each time: no answers, answers at the end of the worksheet, or a separate answer sheet. */
-type AnswerChoice = "none" | "end" | "separate";
+type AnswerChoice = "none" | "after" | "end" | "separate";
 const ANSWER_OPTIONS: { value: AnswerChoice; label: React.ReactNode; activeClassName?: string }[] = [
   { value: "none", label: "No answers", activeClassName: PICKED },
-  { value: "end", label: <><span className="lg:hidden">At the end</span><span className="hidden lg:inline">Answers at end</span></>, activeClassName: PICKED },
-  { value: "separate", label: <><span className="lg:hidden">Separate</span><span className="hidden lg:inline">Separate answer sheet</span></>, activeClassName: PICKED },
+  // short labels: four choices must fit one row of the dialog on every screen
+  // Q & A: each question with its answer straight under it
+  { value: "after", label: "Q & A", activeClassName: PICKED },
+  { value: "end", label: "At the end", activeClassName: PICKED },
+  { value: "separate", label: <><span className="sm:hidden">Separate</span><span className="hidden sm:inline">Separate sheet</span></>, activeClassName: PICKED },
 ];
 
 /**
@@ -42,6 +46,39 @@ const FORMAT_OPTIONS: { value: FormatChoice; label: React.ReactNode; activeClass
   { value: "normal", label: "System generated", activeClassName: PICKED },
 ];
 const FORMAT_KEY = "pa.pdfFormat";
+
+/** Similar questions: none, or up to SIMILAR_PER_QUESTION after each picked question (remembered on this device). */
+type SimilarChoice = "without" | "with";
+const SIMILAR_OPTIONS: { value: SimilarChoice; label: React.ReactNode; activeClassName?: string }[] = [
+  { value: "without", label: "Without similar", activeClassName: PICKED },
+  { value: "with", label: "With similar", activeClassName: PICKED },
+];
+const SIMILAR_KEY = "pa.pdfSimilar";
+
+/**
+ * Parts of a picked question that are not in the filters: printed with the rest (lighter, with a "Not in your filter"
+ * tag) or left out. Only asked when the selection has such parts (remembered on this device).
+ */
+type PartsChoice = "all" | "only";
+const PARTS_OPTIONS: { value: PartsChoice; label: React.ReactNode; activeClassName?: string }[] = [
+  { value: "all", label: "All parts", activeClassName: PICKED },
+  { value: "only", label: "Only filtered parts", activeClassName: PICKED },
+];
+const PARTS_KEY = "pa.pdfParts";
+function rememberedParts(): PartsChoice {
+  try {
+    return localStorage.getItem(PARTS_KEY) === "only" ? "only" : "all";
+  } catch {
+    return "all";
+  }
+}
+function rememberedSimilar(): SimilarChoice {
+  try {
+    return localStorage.getItem(SIMILAR_KEY) === "with" ? "with" : "without";
+  } catch {
+    return "without";
+  }
+}
 function rememberedFormat(): FormatChoice {
   try {
     return localStorage.getItem(FORMAT_KEY) === "normal" ? "normal" : PDF_STYLE;
@@ -55,14 +92,21 @@ function rememberedFormat(): FormatChoice {
  * opens the print page (the browser then saves it as PDF). A real click is needed: a tab opened by the page itself
  * after waiting is blocked by the browser as a popup.
  */
-async function runPdf(req: PdfRequest, fileName: string) {
+async function runPdf(req: PdfRequest, fileName: string, o: { button?: string } = {}) {
   const n = req.ids?.length ?? 0;
-  const id = toast.loading(n > 60 ? `Preparing your PDF (${n} parts)…` : "Preparing your PDF…");
+  const what = o.button ? "answer sheet" : "PDF";
+  const id = toast.loading(n > 60 ? `Preparing your ${what} (${n} parts)…` : `Preparing your ${what}…`);
   try {
-    await downloadPdf(req, fileName, (message, percent) =>
-      toast.loading(n > 60 && percent > 0 && percent < 100 ? `${message} (${n} parts)` : message, { id }),
+    const url = await downloadPdf(
+      req,
+      fileName,
+      (message, percent) => toast.loading(n > 60 && percent > 0 && percent < 100 ? `${message} (${n} parts)` : message, { id }),
+      !o.button,
     );
-    toast.success("PDF downloaded", { id });
+    // a second file (the separate answer sheet): the browser only allows it from a click, so it gets a button
+    if (o.button)
+      toast.success("Answer sheet is ready", { id, duration: Infinity, action: { label: o.button, onClick: () => savePdfLink(url) } });
+    else toast.success("PDF downloaded", { id });
   } catch (e) {
     const job = e instanceof PdfError ? e.job : null;
     toast.error(`${e instanceof Error ? e.message : "PDF failed"}. You can open the print view and choose "Save as PDF".`, {
@@ -212,20 +256,48 @@ function SelectionDialog({ open, onOpenChange, picked }: { open: boolean; onOpen
       // private mode
     }
   };
+  const [similar, setSimilarState] = useState<SimilarChoice>(rememberedSimilar);
+  const setSimilar = (v: SimilarChoice) => {
+    setSimilarState(v);
+    try {
+      localStorage.setItem(SIMILAR_KEY, v);
+    } catch {
+      // private mode
+    }
+  };
+  const [parts, setPartsState] = useState<PartsChoice>(rememberedParts);
+  const setParts = (v: PartsChoice) => {
+    setPartsState(v);
+    try {
+      localStorage.setItem(PARTS_KEY, v);
+    } catch {
+      // private mode
+    }
+  };
+  const notInFilter = useSelectionOther();
+  const hasOther = picked.some((e) => notInFilter.has(e.question.id));
   const [busy, setBusy] = useState(false);
   // whole questions (parts of one question count once), the same count as the selection bar
   const wholeCount = new Set(picked.map(groupKeyOf)).size;
   const defaultTitle = `${subjects.length === 1 ? subjects[0] : "Practice"} questions`;
-
   async function download() {
     setBusy(true);
     const t = title.trim() || defaultTitle;
-    const ids = picked.map((e) => e.question.id);
+    const all = picked.map((e) => e.question.id);
+    // only filtered parts: the others are left out; all parts: the others print lighter with a "Not in your filter" tag
+    const onlyFiltered = hasOther && parts === "only";
+    const ids = onlyFiltered ? all.filter((id) => !notInFilter.has(id)) : all;
+    const other = hasOther && !onlyFiltered ? all.filter((id) => notInFilter.has(id)) : [];
+    const sim = similar === "with" ? SIMILAR_PER_QUESTION : 0;
     // Separate answer sheet: the worksheet without answers, then the answers as their own PDF
     // the PDF shows a title only if the teacher typed one (the file name always has one)
     const shown = title.trim() || undefined;
-    await runPdf({ ids, answers: answers === "separate" ? "none" : answers, title: shown, style }, safeName(t));
-    if (answers === "separate") await runPdf({ ids, answers: "only", title: shown, style }, safeName(`${t} - Answers`));
+    // both files are made at the same time; the worksheet saves itself, the answer sheet gets a "Download answers" button
+    const mode = answers === "separate" ? "none" : answers === "after" ? "inline" : answers;
+    await Promise.all([
+      runPdf({ ids, answers: mode, title: shown, style, similar: sim, other }, safeName(t)),
+      answers === "separate" ? runPdf({ ids, answers: "only", title: shown, style, similar: sim, other }, safeName(`${t} - Answers`), { button: "Download answers" }) : null,
+    ]);
     setBusy(false);
     onOpenChange(false);
   }
@@ -237,7 +309,8 @@ function SelectionDialog({ open, onOpenChange, picked }: { open: boolean; onOpen
         <DialogHeader>
           <DialogTitle>Download PDF</DialogTitle>
           <DialogDescription>
-            {wholeCount} question{wholeCount === 1 ? "" : "s"}, in the order you added them.
+            {wholeCount} question{wholeCount === 1 ? "" : "s"}, in the order you added them
+            {similar === "with" && <>, each followed by its similar questions</>}.
           </DialogDescription>
         </DialogHeader>
 
@@ -253,8 +326,18 @@ function SelectionDialog({ open, onOpenChange, picked }: { open: boolean; onOpen
           <Label>Answers</Label>
           <Segmented value={answers} onChange={setAnswers} options={ANSWER_OPTIONS} aria-label="Answers" className="sm:w-full [&>button]:flex-1" />
         </div>
+        <div className="grid gap-2">
+          <Label>Similar questions</Label>
+          <Segmented value={similar} onChange={setSimilar} options={SIMILAR_OPTIONS} aria-label="Similar questions" className="sm:w-full [&>button]:flex-1" />
+        </div>
+        {hasOther && (
+          <div className="grid gap-2">
+            <Label>Parts not in your filter</Label>
+            <Segmented value={parts} onChange={setParts} options={PARTS_OPTIONS} aria-label="Parts not in your filter" className="sm:w-full [&>button]:flex-1" />
+          </div>
+        )}
 
-        <ul className="grid max-h-[max(12rem,calc(96dvh-23rem))] gap-1 overflow-y-auto rounded-lg border p-1">
+        <ul className="grid max-h-[max(12rem,calc(96dvh-27rem))] gap-1 overflow-y-auto rounded-lg border p-1">
           {picked.map((e, i) => (
             <li key={e.key} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted">
               <span className="w-5 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>

@@ -294,6 +294,9 @@ function PanelBody({ applied, onClose, onApply }: { applied: Filters; onClose: (
           <Dropdown label="Subject" summary={summarize(filters.course.map(courseName))}>
             {() => <OptionList multi searchable allLabel="All subjects" options={facets.subjects} selected={filters.course} onPick={(v) => toggleChain("course", v)} />}
           </Dropdown>
+          <Dropdown label="Paper (Unit / Module)" summary={summarize(filters.paper.map((v) => labelOf(facets.papers, v).split(" · ")[0]))} wide>
+            {() => <OptionList multi searchable allLabel="All papers" options={facets.papers} selected={filters.paper} onPick={(v) => toggleMulti("paper", v)} />}
+          </Dropdown>
           <Dropdown label="Topic" summary={summarize(chosenTopics.map(topicLabel))} wide>
             {() => <OptionList multi searchable allLabel="All topics" options={topicOpts} selected={chosenTopics} onPick={pickTopic} />}
           </Dropdown>
@@ -310,9 +313,6 @@ function PanelBody({ applied, onClose, onApply }: { applied: Filters; onClose: (
           </Dropdown>
           <Dropdown label="Season" summary={summarize(filters.season.map((v) => labelOf(facets.seasons, v)))}>
             {() => <OptionList multi allLabel="All seasons" options={facets.seasons} selected={filters.season} onPick={(v) => toggleMulti("season", v)} />}
-          </Dropdown>
-          <Dropdown label="Paper (Unit / Module)" summary={summarize(filters.paper.map((v) => labelOf(facets.papers, v).split(" · ")[0]))} wide>
-            {() => <OptionList multi searchable allLabel="All papers" options={facets.papers} selected={filters.paper} onPick={(v) => toggleMulti("paper", v)} />}
           </Dropdown>
           <Dropdown label="Paper code" summary={summarize(filters.code)}>
             {() => <OptionList multi searchable allLabel="All paper codes" options={facets.codes} selected={filters.code} onPick={(v) => toggleMulti("code", v)} />}

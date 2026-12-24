@@ -242,13 +242,14 @@ export function BrowsePage() {
   // (any change to the side-panel filters clears the whole pick: see panelKey below).
   const bulkPicked = useRef<string[]>([]);
   const selectAll = async () => {
-    const ids = idsQuery.data?.ids ?? (await fetchIds(filters, sort)).ids;
+    const data = idsQuery.data ?? (await fetchIds(filters, sort));
+    const ids = data.ids;
     if (allResultsSelected) {
       selection.removeMany(ids);
       bulkPicked.current = [];
     } else {
       bulkPicked.current = [...bulkPicked.current, ...ids.filter((id) => !selectedSet.has(id))];
-      selection.addMany(ids);
+      selection.addMany(ids, data.other ?? []);
     }
   };
   const filterKey = filtersToParams(filters, "newest").toString();
