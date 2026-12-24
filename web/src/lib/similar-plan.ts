@@ -22,6 +22,8 @@ export interface SimilarPlan {
   added: Map<string, number>;
   /** Total similar questions added. */
   totalAdded: number;
+  /** Parts of a similar question that are not similar themselves (printed lighter, "Not the similar part"). */
+  notSimilar: Set<string>;
 }
 
 /**
@@ -29,6 +31,8 @@ export interface SimilarPlan {
  * `perQuestion` similar whole questions, taken best first from its parts' similar lists (round robin over the parts).
  * Nothing is printed twice: a question already picked, or already added after an earlier question, is skipped and the
  * next one is used. Two similar parts of the same paper question are printed together as one similar question.
+ * A similar question is printed WHOLE (all the parts in `byId`: ask the entries with `whole`), because a part often
+ * needs the data of the parts before it; the parts that are not similar are listed in `notSimilar`.
  */
 export function planWithSimilar(picked: BankEntry[], byId: Map<string, BankEntry>, perQuestion = SIMILAR_PER_QUESTION): SimilarPlan {
   // picked parts -> whole questions, in the order they were first picked
@@ -40,6 +44,15 @@ export function planWithSimilar(picked: BankEntry[], byId: Map<string, BankEntry
     else groups.set(k, [e]);
   }
   const used = new Set(picked.map((e) => e.question.id));
+  // every part we have of each question (the similar ones come whole)
+  const partsOf = new Map<string, BankEntry[]>();
+  for (const e of byId.values()) {
+    const gk = groupKeyOf(e);
+    const list = partsOf.get(gk);
+    if (list) list.push(e);
+    else partsOf.set(gk, [e]);
+  }
+  const notSimilar = new Set<string>();
   const owner = new Map<string, string>(); // similar group key -> picked group key
   const simParts = new Map<string, BankEntry[]>(); // similar group key -> its parts
   const items: BankEntry[] = [];
@@ -77,12 +90,18 @@ export function planWithSimilar(picked: BankEntry[], byId: Map<string, BankEntry
         simParts.get(gk)!.push(e);
       }
     mine.forEach((gk, j) => {
-      items.push(...simParts.get(gk)!.sort((a, b) => a.order - b.order));
+      const similar = new Set(simParts.get(gk)!.map((e) => e.question.id));
+      const whole = [...(partsOf.get(gk) ?? simParts.get(gk)!)].sort((a, b) => a.order - b.order);
+      for (const e of whole) {
+        used.add(e.question.id);
+        if (!similar.has(e.question.id)) notSimilar.add(e.question.id);
+      }
+      items.push(...whole);
       labels.set(gk, `${n}.${j + 1}`);
       parentOf.set(gk, key);
     });
     added.set(key, mine.length);
     totalAdded += mine.length;
   }
-  return { items, labels, parentOf, added, totalAdded };
+  return { items, labels, parentOf, added, totalAdded, notSimilar };
 }

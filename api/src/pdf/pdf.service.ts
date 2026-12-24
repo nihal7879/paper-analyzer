@@ -11,7 +11,7 @@ export interface PdfQuery {
   paper?: string;
   answers?: string;
   title?: string;
-  /** 'paper' = past-paper style worksheet (original crops, border, strip); otherwise the normal typed layout */
+  /** 'paper' = past-paper style worksheet (original crops, border, strip); 'compact' = the same without the answer space; otherwise the normal typed layout */
   style?: string;
   /** add up to this many similar questions (1-10) after each selected question; the /print page builds the list */
   similar?: string;
@@ -181,10 +181,10 @@ export class PdfService implements OnModuleDestroy {
       if (other.length) params.set('other', other.join(','));
     }
     const progress = o.progress ?? (() => undefined);
-    const paperStyle = !q.paper && q.style === 'paper';
+    const paperStyle = !q.paper && (q.style === 'paper' || q.style === 'compact');
     // every selection is a worksheet in the paper's layout
     const worksheet = !q.paper;
-    if (paperStyle) params.set('style', 'paper');
+    if (paperStyle) params.set('style', q.style === 'compact' ? 'compact' : 'paper');
     if (q.title) params.set('title', q.title.slice(0, 150));
     const similar = Math.min(10, Math.max(0, Math.floor(Number(q.similar) || 0)));
     if (worksheet && similar > 0) params.set('similar', String(similar));

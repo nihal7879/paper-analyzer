@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { SECTION_LABEL, sectionOf } from "@/lib/question-type";
 import { ArrowUp, CheckCheck, CircleCheck, Library, Loader2, SearchX, X } from "lucide-react";
 import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router";
@@ -64,12 +65,12 @@ function groupHeading(e: ListGroupLike, by: SortGroup): { key: string; badge: st
     return known.length ? { key: String(m), badge: `${m} mark${m === 1 ? "" : "s"}`, badgeClass: "bg-primary/10 text-primary" } : { key: "-", badge: "Marks not set", badgeClass: "bg-muted text-muted-foreground" };
   }
   if (by === "type") {
-    const mcq = parts.some((p) => p.type === "MCQ");
-    return { key: mcq ? "MCQ" : "W", badge: mcq ? "MCQ" : "Written", badgeClass: "bg-primary/10 text-primary" };
+    const sec = sectionOf(e.meta, parts);
+    return { key: sec, badge: SECTION_LABEL[sec], badgeClass: "bg-primary/10 text-primary" };
   }
   return null; // topic: no headings (each card names its topic)
 }
-type ListGroupLike = { partQuestions: GroupPart[]; matched: Set<string>; meta: { board: string; curriculum: string } };
+type ListGroupLike = { partQuestions: GroupPart[]; matched: Set<string>; meta: { board: string; curriculum: string; componentName: string | null } };
 
 export function BrowsePage() {
   const { isAdmin } = useAdmin();

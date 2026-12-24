@@ -7,6 +7,7 @@ import { useEntries, usePaperEntries } from "@/lib/bank-api";
 import { Worksheet, worksheetScansDone } from "@/components/worksheet";
 import type { BankEntry } from "@/lib/question-bank";
 import { planWithSimilar, similarCandidateIds } from "@/lib/similar-plan";
+import { bySection } from "@/components/worksheet";
 
 declare global {
   interface Window {
@@ -17,7 +18,8 @@ declare global {
 
 /**
  * Print layout for PDFs: /print?ids=1,2,3 (selected, in that order) or /print?paper=<id> (whole paper),
- * &answers=none|end|inline|only, &title=…, &style=paper (past-paper style worksheet; default the normal layout)  The API opens this page in Chrome and saves it as PDF.
+ * &answers=none|end|inline|only, &title=…, &style=paper (past-paper style worksheet) | compact (the same without the
+ * answer space; default the normal layout). The API opens this page in Chrome and saves it as PDF.
  * With &print=1 the browser's own print dialog opens instead (fallback when the server can't make the PDF).
  */
 export function PrintPage() {
@@ -45,11 +47,15 @@ export function PrintPage() {
 
   // Only the questions in this PDF are asked from the server (selected ids, in order, or one whole paper).
   const paper = usePaperEntries(paperId);
-  const picked = useEntries(paperId ? [] : idList);
+  const pickedRaw = useEntries(paperId ? [] : idList);
+  // worksheets come in sections: 1 Written, 2 Practical, 3 MCQ (the teacher's order inside each section)
+  const sorted = useMemo(() => bySection(pickedRaw.entries), [pickedRaw.entries]);
+  const picked = { ...pickedRaw, entries: sorted };
   // &similar=8: after each picked question, up to 8 of its similar questions (numbered 1.1, 1.2 …; none printed twice)
   const similarN = paperId ? 0 : Math.max(0, Math.min(10, Number(params.get("similar")) || 0));
   const candidateIds = useMemo(() => (similarN && !picked.isLoading ? similarCandidateIds(picked.entries) : []), [similarN, picked.isLoading, picked.entries]);
-  const candidates = useEntries(candidateIds);
+  // similar questions are printed whole (all their parts), so all parts of their questions are asked for
+  const candidates = useEntries(candidateIds, true);
   const plan = useMemo(
     () => (similarN && !picked.isLoading && !candidates.isLoading ? planWithSimilar(picked.entries, candidates.byId, similarN) : null),
     [similarN, picked.isLoading, picked.entries, candidates.isLoading, candidates.byId],
@@ -64,7 +70,8 @@ export function PrintPage() {
   const title = params.get("title") || (paperId && items[0] ? sourceLine(items[0].meta) : "");
   const marks = items.reduce((s, e) => s + (e.question.marks ?? 0), 0);
   const single = paperId != null;
-  const paperStyle = !single && params.get("style") === "paper";
+  const paperStyle = !single && (params.get("style") === "paper" || params.get("style") === "compact");
+  const compact = paperStyle && params.get("style") === "compact";
   const answersOnly = answers === "only";
 
   // Paper is always white, whatever the app theme.
@@ -118,6 +125,8 @@ export function PrintPage() {
         title={title}
         answers={answers}
         typed={!paperStyle}
+        compact={compact}
+        notSimilar={plan?.notSimilar}
         part={params.get("part")}
         labels={plan?.labels}
         parentOf={plan?.parentOf}

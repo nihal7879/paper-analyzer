@@ -3,6 +3,7 @@ import { MathText } from "@/components/math-text";
 import { fileUrl, sourceLine, type PaperMeta } from "@/lib/api";
 import { baseNumber, groupKeyOf, type BankEntry } from "@/lib/question-bank";
 import { cn } from "@/lib/utils";
+import { SECTION_LABEL, SECTIONS, sectionOf, type Section } from "@/lib/question-type";
 
 /**
  * Worksheet PDF that looks like the real paper: every question part is the original crop from the paper,
@@ -36,18 +37,18 @@ const DIGIT_H = 0.66;
 const DIGIT_TOP = 0.2;
 
 /** Our number exactly where the paper's own (whited-out) number was: same place, same size. */
-function numberStyle(q: WholeQuestion): React.CSSProperties {
-  return numberStyleOf(q.parts[0]?.question.crops?.[0]?.box);
+function numberStyle(q: WholeQuestion, shift?: (mm: number) => number): React.CSSProperties {
+  return numberStyleOf(q.parts[0]?.question.crops?.[0]?.box, shift);
 }
 
 /** The same, for any crop whose own printed number was whited out (AQA's "0 1 . 2" labels of the later parts too). */
-function numberStyleOf(first: NonNullable<NonNullable<BankEntry["question"]["crops"]>[number]["box"]> | undefined): React.CSSProperties {
+function numberStyleOf(first: NonNullable<NonNullable<BankEntry["question"]["crops"]>[number]["box"]> | undefined, shift: (mm: number) => number = (mm) => mm): React.CSSProperties {
   const num = first?.num;
   if (!first || !num) return { left: `calc(${NUMBER_X} * ${PAGE_MM}mm - ${LEFT_MARGIN_MM}mm)` };
   const size = (num.h * PAGE_H_MM) / DIGIT_H;
   return {
     left: `calc(${num.x} * ${PAGE_MM}mm - ${LEFT_MARGIN_MM}mm)`,
-    top: `${((num.y - first.y0) * PAGE_H_MM - DIGIT_TOP * size).toFixed(2)}mm`,
+    top: `${(shift((num.y - first.y0) * PAGE_H_MM) - DIGIT_TOP * size).toFixed(2)}mm`,
     fontSize: `${size.toFixed(2)}mm`,
     fontFamily: '"Times New Roman", Times, serif',
     // the paper's own number ("4:") is still in the picture: ours goes on a white patch exactly over it, so only one shows
@@ -112,6 +113,25 @@ export function toWholeQuestions(items: BankEntry[]): WholeQuestion[] {
     q.label = String(i + 1);
   });
   return out;
+}
+
+/**
+ * Picked parts in section order (1 Written, 2 Practical, 3 MCQ), whole questions kept together and in the teacher's
+ * order inside each section.
+ */
+export function bySection(items: BankEntry[]): BankEntry[] {
+  const groups = new Map<string, BankEntry[]>();
+  for (const e of items) {
+    const k = groupKeyOf(e);
+    const g = groups.get(k);
+    if (g) g.push(e);
+    else groups.set(k, [e]);
+  }
+  const rank = (g: BankEntry[]) => SECTIONS.indexOf(sectionOf(g[0].meta, g.map((e) => e.question)));
+  return [...groups.values()]
+    .map((g, i) => ({ g, i, r: rank(g) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .flatMap((x) => x.g);
 }
 
 /** The number a question shows: always our 1, 2, 3 … (1.1 … for similar), AQA too (its boxes are redrawn with our number). */
@@ -217,7 +237,9 @@ function scanNumbers(c: Crop): Promise<NumMark[] | null> {
           }
           const boxed = border >= 0.8 * (cur.y1 - cur.y0 + 1);
           // a tiny speck is no number; something taller than a box is not a label (a figure reaching into the column)
-          if (hFr >= 0.013 && hFr <= 0.03 && boxed) out.push({ top: b.y0 + cur.y0 / ph, h: hFr, left, right, kind: right - left > 0.075 ? "part" : "stem" });
+          // a label is at least two boxes ("0 3"): a single square is a graph key's swatch, not a number (9610_s23_1 Q3)
+          const wide = (right - left) * PAGE_MM >= 1.6 * hFr * PAGE_H_MM;
+          if (hFr >= 0.013 && hFr <= 0.03 && boxed && wide) out.push({ top: b.y0 + cur.y0 / ph, h: hFr, left, right, kind: right - left > 0.075 ? "part" : "stem" });
           else if (hFr >= 0.004 && hFr < 0.013) out.push({ top: b.y0 + cur.y0 / ph, h: hFr, left, right: b.x0 + (xa + cur.r + 1) / pw, kind: "plain" });
           cur = null;
         };
@@ -251,6 +273,215 @@ function scanNumbers(c: Crop): Promise<NumMark[] | null> {
   pendingScans.add(job);
   void job.finally(() => pendingScans.delete(job!));
   return job;
+}
+
+// ---------------------------------------------------------------- answer space ("Original (no answer space)")
+
+/**
+ * Empty answer space in a question picture: blank rows and the ruled / dotted writing lines. Every run of such rows taller
+ * than SPACE_MIN_MM is cut out, leaving SPACE_KEEP_MM, so the questions sit close together. A run with only ONE line in it
+ * keeps that line (it may be a diagram's ground line or a table edge, not writing lines). Tables, grids, graphs and
+ * diagrams always have ink in their rows (their vertical lines), so they are never cut. Values: fractions of the picture.
+ */
+interface SpaceCut {
+  from: number;
+  to: number;
+}
+const SPACE_MIN_MM = 8;
+const SPACE_KEEP_MM = 3;
+const spaceScans = new Map<string, Promise<SpaceCut[] | null>>();
+
+function scanSpace(c: Crop): Promise<SpaceCut[] | null> {
+  const key = c.path!;
+  let job = spaceScans.get(key);
+  if (job) return job;
+  job = new Promise<SpaceCut[] | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onerror = () => resolve(null);
+    img.onload = () => {
+      try {
+        const b = c.box;
+        const W = img.naturalWidth;
+        const H = img.naturalHeight;
+        const pw = W / (b.x1 - b.x0);
+        const ph = H / (b.y1 - b.y0);
+        // only the writing area of the page: not the border, the side strips or the AQA box (b.edge)
+        const left = Math.max(0.075, b.edge && b.edge.l <= 0.105 ? b.edge.l + 0.006 : 0);
+        const right = Math.min(0.925, b.edge && b.edge.r >= 0.895 ? b.edge.r - 0.006 : 1);
+        const xa = Math.max(0, Math.round((left - b.x0) * pw));
+        const xb = Math.min(W, Math.round((right - b.x0) * pw));
+        if (xb - xa < 20 || H < 10) return resolve([]);
+        const cv = document.createElement("canvas");
+        cv.width = W;
+        cv.height = H;
+        const ctx = cv.getContext("2d", { willReadFrequently: true })!;
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, W, H).data;
+        const dark = (x: number, y: number) => {
+          const o = (y * W + x) * 4;
+          return data[o] * 0.3 + data[o + 1] * 0.59 + data[o + 2] * 0.11 < 170;
+        };
+        // a vertical line down most of the picture (a border, the AQA margin line) is not content
+        const colDark = new Uint32Array(xb - xa);
+        for (let y = 0; y < H; y++) for (let x = xa; x < xb; x++) if (dark(x, y)) colDark[x - xa]++;
+        const skip = colDark.map((n) => (n > 0.6 * H ? 1 : 0));
+        const rowN = new Uint32Array(H);
+        const rowL = new Int32Array(H).fill(-1);
+        const rowR = new Int32Array(H).fill(-1);
+        for (let y = 0; y < H; y++)
+          for (let x = xa; x < xb; x++)
+            if (!skip[x - xa] && dark(x, y)) {
+              rowN[y]++;
+              if (rowL[y] < 0) rowL[y] = x;
+              rowR[y] = x;
+            }
+        // a crossed-out empty page ("DO NOT WRITE ON THIS PAGE" with one long diagonal line): most rows hold only a few
+        // dots of that line, moving steadily across the page. Such a page is left out whole.
+        const thin: [number, number][] = [];
+        for (let y = 0; y < H; y++) if (rowN[y] > 0 && rowN[y] <= 10) thin.push([y, (rowL[y] + rowR[y]) / 2]);
+        if (thin.length > 0.6 * H) {
+          const n = thin.length;
+          const my = thin.reduce((a, [y]) => a + y, 0) / n;
+          const mx = thin.reduce((a, [, x]) => a + x, 0) / n;
+          let sxy = 0;
+          let sxx = 0;
+          let syy = 0;
+          for (const [y, x] of thin) {
+            sxy += (y - my) * (x - mx);
+            sxx += (x - mx) ** 2;
+            syy += (y - my) ** 2;
+          }
+          const corr = Math.abs(sxy) / Math.sqrt(sxx * syy || 1);
+          const span = Math.max(...thin.map(([, x]) => x)) - Math.min(...thin.map(([, x]) => x));
+          if (corr > 0.97 && span > 0.5 * (xb - xa)) return resolve([{ from: 0, to: 1 }]);
+        }
+        // ink bands; a thin band across most of the width is a writing line
+        const blank = new Uint8Array(H);
+        const lines: { a: number; b: number }[] = [];
+        const lineH = Math.max(2, Math.round(0.0022 * ph));
+        for (let y = 0; y < H; ) {
+          if (rowN[y] < 2) {
+            blank[y] = 1;
+            y++;
+            continue;
+          }
+          let e = y;
+          let l = rowL[y];
+          let rr = rowR[y];
+          while (e + 1 < H && rowN[e + 1] >= 2) {
+            e++;
+            l = Math.min(l, rowL[e]);
+            rr = Math.max(rr, rowR[e]);
+          }
+          if (e - y + 1 <= lineH && rr - l >= 0.45 * (xb - xa)) {
+            lines.push({ a: y, b: e });
+            for (let k = y; k <= e; k++) blank[k] = 1;
+          }
+          y = e + 1;
+        }
+        // a run holding exactly one line keeps that line
+        const runs = () => {
+          const out: { a: number; b: number }[] = [];
+          for (let y = 0; y < H; ) {
+            if (!blank[y]) {
+              y++;
+              continue;
+            }
+            let e = y;
+            while (e + 1 < H && blank[e + 1]) e++;
+            out.push({ a: y, b: e });
+            y = e + 1;
+          }
+          return out;
+        };
+        for (const run of runs()) {
+          const inRun = lines.filter((ln) => ln.a >= run.a && ln.b <= run.b);
+          if (inRun.length === 1) for (let k = inRun[0].a; k <= inRun[0].b; k++) blank[k] = 0;
+        }
+        const minPx = (SPACE_MIN_MM / 297) * ph;
+        const keepPx = (SPACE_KEEP_MM / 297) * ph;
+        const cuts: SpaceCut[] = [];
+        for (const run of runs()) {
+          const len = run.b - run.a + 1;
+          if (len < minPx) continue;
+          const atTop = run.a === 0;
+          const atEnd = run.b === H - 1;
+          // keep a little space: above and below a run in the middle, only above the run at the end
+          const from = atTop ? 0 : run.a + (atEnd ? keepPx : keepPx / 2);
+          const to = atEnd ? H : run.b + 1 - (atTop ? keepPx / 2 : keepPx / 2);
+          if (to - from > 1) cuts.push({ from: from / H, to: to / H });
+        }
+        resolve(cuts);
+      } catch {
+        resolve(null); // the picture could not be read: it prints whole
+      }
+    };
+    img.src = fileUrl(key);
+  });
+  spaceScans.set(key, job);
+  pendingScans.add(job);
+  void job.finally(() => pendingScans.delete(job!));
+  return job;
+}
+
+/** Answer space found in each crop (key = picture path); null until scanned / when off. */
+function useSpaceCuts(crops: Crop[], on: boolean): Map<string, SpaceCut[] | null> | null {
+  const key = on ? crops.map((c) => c.path).join("|") : "";
+  const [cuts, setCuts] = useState<Map<string, SpaceCut[] | null> | null>(null);
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    const list = key.split("|");
+    const all = Promise.all(list.map((path) => scanSpace(crops.find((c) => c.path === path)!))).then((r) => {
+      if (live) setCuts(new Map(list.map((path, i) => [path, r[i]])));
+    });
+    pendingScans.add(all);
+    void all.finally(() => pendingScans.delete(all));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return on ? cuts : null;
+}
+
+/** A point of a crop (mm from its top) after the cuts above it are taken out. */
+function cutShift(cuts: SpaceCut[] | null | undefined, hMm: number): (mm: number) => number {
+  if (!cuts?.length) return (mm) => mm;
+  return (mm) => {
+    let out = mm;
+    for (const k of cuts) {
+      const a = k.from * hMm;
+      const b = k.to * hMm;
+      if (mm >= b) out -= b - a;
+      else if (mm > a) out -= mm - a;
+    }
+    return out;
+  };
+}
+
+/** A crop printed without its answer space: the kept bands of the picture, one under another. */
+function CompactCrop({ c, cuts, alt, noClip }: { c: Crop; cuts: SpaceCut[]; alt: string; noClip: boolean }) {
+  const hMm = (c.box.y1 - c.box.y0) * PAGE_H_MM;
+  const left = `calc(${c.box.x0} * ${PAGE_MM}mm - ${LEFT_MARGIN_MM}mm)`;
+  const width = `calc(${c.box.x1 - c.box.x0} * ${PAGE_MM}mm)`;
+  const bands: { a: number; b: number }[] = [];
+  let at = 0;
+  for (const k of cuts) {
+    if (k.from > at) bands.push({ a: at, b: k.from });
+    at = Math.max(at, k.to);
+  }
+  if (at < 1) bands.push({ a: at, b: 1 });
+  return (
+    <>
+      {bands.map((band, i) => (
+        <div key={i} className="ws-cut" style={{ height: `${((band.b - band.a) * hMm).toFixed(2)}mm`, marginLeft: left, width }}>
+          <img className="ws-crop" src={fileUrl(c.path!)} alt={i === 0 ? alt : ""} style={{ width, marginTop: `${(-band.a * hMm).toFixed(2)}mm`, clipPath: noClip ? undefined : clipOf(c.box) }} />
+        </div>
+      ))}
+    </>
+  );
 }
 
 /**
@@ -401,12 +632,12 @@ function partDigit(number: string): number | null {
 }
 
 /** Our AQA-style label drawn over the paper's (white patch, then boxed digits like the paper). */
-function AqaLabel({ m, c, text }: { m: NumMark; c: Crop; text: string }) {
+function AqaLabel({ m, c, text, shift = (mm) => mm }: { m: NumMark; c: Crop; text: string; shift?: (mm: number) => number }) {
   const hMm = m.h * PAGE_H_MM;
   const pad = 0.5;
   const style: React.CSSProperties = {
     left: `calc(${m.left} * ${PAGE_MM}mm - ${LEFT_MARGIN_MM}mm - ${pad}mm)`,
-    top: `${((m.top - c.box.y0) * PAGE_H_MM - pad).toFixed(2)}mm`,
+    top: `${(shift((m.top - c.box.y0) * PAGE_H_MM) - pad).toFixed(2)}mm`,
     minWidth: `${((m.right - m.left) * PAGE_MM + 2 * pad).toFixed(2)}mm`,
     height: `${(hMm + 2 * pad).toFixed(2)}mm`,
     padding: `${pad}mm`,
@@ -473,6 +704,8 @@ export function Worksheet({
   labels,
   parentOf,
   other,
+  notSimilar,
+  compact = false,
 }: {
   items: BankEntry[];
   title: string;
@@ -484,6 +717,10 @@ export function Worksheet({
   parentOf?: Map<string, string>;
   /** picked parts that are not in the teacher's filters: printed faded, with a small "Not in your filter" tag */
   other?: Set<string>;
+  /** parts of a similar question that are not similar themselves: printed faded, "Not the similar part" */
+  notSimilar?: Set<string>;
+  /** original pictures without the empty answer space ("Original (no answer space)") */
+  compact?: boolean;
 }) {
   const questions = toWholeQuestions(items);
   if (labels) {
@@ -495,6 +732,17 @@ export function Worksheet({
       if (pq) q.similarTo = shownNumber(pq);
     }
   }
+  const offTag = (id: string): string | null => (other?.has(id) ? "Not in your filter" : notSimilar?.has(id) ? "Not the similar part" : null);
+  // Sections (1 Written, 2 Practical, 3 MCQ): a heading before each, when the worksheet has more than one. A similar
+  // question stays in the section of the question it was added for.
+  const sectionAt = new Map<string, Section>();
+  let cur: Section | null = null;
+  for (const q of questions) {
+    if (!q.similarTo || !cur) cur = sectionOf(q.meta, q.parts.map((p) => p.question));
+    sectionAt.set(q.key, cur);
+  }
+  const usedSections = SECTIONS.filter((x) => [...sectionAt.values()].includes(x));
+  const showSections = usedSections.length > 1;
   const template = templateFor(items);
   // answer pages are always portrait like the question pages (past-paper rows are scaled to the page width)
   const msLandscape = false;
@@ -529,9 +777,14 @@ export function Worksheet({
           {part !== "questions" && <Cover title={title} questions={questions} total={total} />}
           {part !== "cover" && (
           <>
-          {questions.map((q) => (
+          {questions.map((q, qi) => (
             <div key={q.key}>
-              <QuestionBlock q={q} n={q.label} typed={typed} other={other} />
+              {showSections && (qi === 0 || sectionAt.get(questions[qi - 1].key) !== sectionAt.get(q.key)) && (
+                <h2 className="ws-section">
+                  Section {usedSections.indexOf(sectionAt.get(q.key)!) + 1}: {SECTION_LABEL[sectionAt.get(q.key)!]} questions
+                </h2>
+              )}
+              <QuestionBlock q={q} n={q.label} typed={typed} offTag={offTag} compact={compact} />
               {/* answers after each question: that question's mark scheme straight under it */}
               {answers === "inline" && (
                 <div className="ws-inline-ans">
@@ -680,13 +933,15 @@ function Cover({ title, questions, total }: { title: string; questions: WholeQue
   );
 }
 
-/** The small tag over a part that is not in the teacher's filters ("(a) · Not in your filter"). */
-function OtherTag({ p, base }: { p: BankEntry; base: string }) {
+/** The small tag over a faded part: "(a) · Not in your filter" or, in a similar question, "(a) · Not the similar part". */
+function OtherTag({ p, base, text }: { p: BankEntry; base: string; text: string }) {
   const lab = partLabel(p.question.number, base);
-  return <p className="ws-other-tag">{lab ? `${lab} · ` : ""}Not in your filter</p>;
+  return <p className="ws-other-tag">{lab ? `${lab} · ` : ""}{text}</p>;
 }
 
-function QuestionBlock({ q, n, typed, other }: { q: WholeQuestion; n: string; typed: boolean; other?: Set<string> }) {
+type OffTag = (id: string) => string | null;
+
+function QuestionBlock({ q, n, typed, offTag, compact = false }: { q: WholeQuestion; n: string; typed: boolean; offTag?: OffTag; compact?: boolean }) {
   const cropped = !typed && q.parts.every((p) => (p.question.crops ?? []).some((c) => c.path));
   // KS3 pages are laid out wider than the A-level ones (content reaches past the usual border): no edge trim there
   const noClip = /^KS3$/i.test(q.meta.board);
@@ -729,8 +984,9 @@ function QuestionBlock({ q, n, typed, other }: { q: WholeQuestion; n: string; ty
   // one page of the paper: the whole question has to fit one worksheet page; several pages: each earlier page is a page of its own, so only the last one (with the Total lines) is checked
   const overflowMm = onePaperPage ? totalMm - FIT_MM : lastMm + TAIL_MM - FIT_MM;
   const pitchMm = lastCrop?.box.rules ? lastCrop.box.rules.pitch * lastMm : 0;
-  const trimMm = pitchMm > 0 && overflowMm > 0 && overflowMm <= TRIM_OK_MM ? Math.ceil(overflowMm / pitchMm) * pitchMm : 0;
-  const splitLast = !!lastCrop?.box.rules && trimMm === 0 && overflowMm > 0;
+  // (without the answer space nothing is trimmed or split: the writing lines are taken out anyway)
+  const trimMm = !compact && pitchMm > 0 && overflowMm > 0 && overflowMm <= TRIM_OK_MM ? Math.ceil(overflowMm / pitchMm) * pitchMm : 0;
+  const splitLast = !compact && !!lastCrop?.box.rules && trimMm === 0 && overflowMm > 0;
   const marks = useNumberMarks(
     crops.map(({ c }) => c),
     cropped && paperNo,
@@ -757,6 +1013,11 @@ function QuestionBlock({ q, n, typed, other }: { q: WholeQuestion; n: string; ty
       );
     }
   }
+  // "Original (no answer space)": the empty answer space found in each picture is left out
+  const spaceCuts = useSpaceCuts(
+    crops.map(({ c }) => c),
+    cropped && compact,
+  );
   // the paper's boxes were found and redrawn: our old single number (and the paper's written-back digit) are not needed
   const redrawn = (path: string) => !!marks?.get(path);
   return (
@@ -765,14 +1026,20 @@ function QuestionBlock({ q, n, typed, other }: { q: WholeQuestion; n: string; ty
         // A question may run over pages between its crops (no half-empty pages); the number rides on the first
         // crop and the Total line on the last one, so neither is ever left alone on a page.
         crops.map(({ p, c, k }, i) => {
-          const off = !!other?.has(p.question.id);
+          const tag = offTag?.(p.question.id) ?? null;
+          const off = !!tag;
+          const hMm = (c.box.y1 - c.box.y0) * PAGE_H_MM;
+          const cuts = spaceCuts?.get(c.path!) ?? null;
+          const shift = cutShift(cuts, hMm);
+          // still taller than a page without its answer space: it may continue on the next page between its bands
+          const tall = !!cuts?.length && shift(hMm) > FIT_MM;
           return (
           <Fragment key={`${p.question.id}-${k}`}>
           {/* a part not in the filters: a small tag above it, and its picture printed lighter */}
-          {off && k === 0 && <OtherTag p={p} base={q.base} />}
+          {off && k === 0 && <OtherTag p={p} base={q.base} text={tag!} />}
           <div
             className={cn(i === 0 ? "ws-first" : "ws-keep", off && "ws-other")}
-            style={{ position: "relative", ...(i === crops.length - 1 && splitLast ? { breakInside: "auto" as const } : {}) }}
+            style={{ position: "relative", ...((i === crops.length - 1 && splitLast) || tall ? { breakInside: "auto" as const } : {}) }}
           >
             {c.box.qmark &&
               // the "Q6" box is at the foot of the page: not shown when that part of the picture is cut off (trimmed) or runs over onto the next page
@@ -781,20 +1048,21 @@ function QuestionBlock({ q, n, typed, other }: { q: WholeQuestion; n: string; ty
                 className="ws-cont"
                 style={{
                   left: `calc(${c.box.qmark.x} * ${PAGE_MM}mm - ${LEFT_MARGIN_MM}mm)`,
-                  top: `${((c.box.qmark.base - c.box.y0) * PAGE_H_MM - 0.84 * c.box.qmark.em * PAGE_H_MM).toFixed(2)}mm`,
+                  top: `${(shift((c.box.qmark.base - c.box.y0) * PAGE_H_MM) - 0.84 * c.box.qmark.em * PAGE_H_MM).toFixed(2)}mm`,
                   fontSize: `${(c.box.qmark.em * PAGE_H_MM).toFixed(2)}mm`,
                 }}
               >
                 Q{label}
               </span>
             )}
-            {/* the paper's own "Question 6 continued" was cleared from the picture: ours, with our number */}
-            {c.box.cont && (
+            {/* the paper's own "Question 6 continued" was cleared from the picture: ours, with our number (not without
+                the answer space: the question no longer starts a new page there) */}
+            {c.box.cont && (!cuts || c.box.cont.cover) && (
               <span
                 className="ws-cont"
                 style={{
                   left: `calc(${c.box.cont.x} * ${PAGE_MM}mm - ${LEFT_MARGIN_MM}mm)`,
-                  top: `${((c.box.cont.base - c.box.y0) * PAGE_H_MM - 0.84 * c.box.cont.em * PAGE_H_MM).toFixed(2)}mm`,
+                  top: `${(shift((c.box.cont.base - c.box.y0) * PAGE_H_MM) - 0.84 * c.box.cont.em * PAGE_H_MM).toFixed(2)}mm`,
                   fontSize: `${(c.box.cont.em * PAGE_H_MM).toFixed(2)}mm`,
                   // scanned / unreadable papers: the paper's own heading is still in the picture, so ours covers it
                   ...(c.box.cont.cover && c.box.cont.w
@@ -809,18 +1077,20 @@ function QuestionBlock({ q, n, typed, other }: { q: WholeQuestion; n: string; ty
             {/* our number in the margin, outside the page border: always there, whatever the picture shows */}
             {i === 0 && <span className="ws-margin-num">Q{n}</span>}
             {i === 0 && !/^KS3$/i.test(q.meta.board) && !(paperNo && (!c.box.num || redrawn(c.path!))) && (
-              <span className={!paperNo && n.includes(".") ? "ws-num ws-num-sim" : "ws-num"} style={numberStyle(q)}>
+              <span className={!paperNo && n.includes(".") ? "ws-num ws-num-sim" : "ws-num"} style={numberStyle(q, shift)}>
                 {paperNo ? aqaRelabel(c.box.num?.t ?? q.base, n) : n}
               </span>
             )}
             {/* a later part whose own number was whited out too (AQA "0 1 . 2"): our number goes back there, no blank digit */}
             {i > 0 && k === 0 && c.box.num && !redrawn(c.path!) && (
-              <span className={!paperNo && n.includes(".") ? "ws-num ws-num-sim" : "ws-num"} style={numberStyleOf(c.box)}>
+              <span className={!paperNo && n.includes(".") ? "ws-num ws-num-sim" : "ws-num"} style={numberStyleOf(c.box, shift)}>
                 {paperNo ? aqaRelabel(c.box.num.t ?? q.base, n) : n}
               </span>
             )}
-            {marks?.get(c.path!)?.map((m, mi) => <AqaLabel key={`aqa${mi}`} m={m} c={c} text={aqaText.get(c.path!)?.[mi] ?? n} />)}
-            {i === crops.length - 1 && splitLast ? (
+            {marks?.get(c.path!)?.map((m, mi) => <AqaLabel key={`aqa${mi}`} m={m} c={c} text={aqaText.get(c.path!)?.[mi] ?? n} shift={shift} />)}
+            {cuts?.length ? (
+              <CompactCrop c={c} cuts={cuts} alt={`Question ${n}, part ${p.question.number}`} noClip={noClip} />
+            ) : i === crops.length - 1 && splitLast ? (
               <SplitCrop c={c} alt={`Question ${n}, part ${p.question.number}`} noClip={noClip} />
             ) : i === crops.length - 1 && trimMm > 0 ? (
               <div style={{ height: `${(lastMm - trimMm).toFixed(2)}mm`, overflow: "hidden" }}>
@@ -846,7 +1116,7 @@ function QuestionBlock({ q, n, typed, other }: { q: WholeQuestion; n: string; ty
         })
       ) : (
         // Normal format (or no crop yet): our text in the paper's layout
-        <TypedQuestion q={q} n={n} tail={tail} other={other} />
+        <TypedQuestion q={q} n={n} tail={tail} offTag={offTag} />
       )}
     </section>
   );
@@ -919,7 +1189,7 @@ function answerLines(marks: number | null, isMcq: boolean): number {
 }
 
 /** Normal format: one question in the paper's layout, from our own text. */
-function TypedQuestion({ q, n, tail, other }: { q: WholeQuestion; n: string; tail: React.ReactNode; other?: Set<string> }) {
+function TypedQuestion({ q, n, tail, offTag }: { q: WholeQuestion; n: string; tail: React.ReactNode; offTag?: OffTag }) {
   // a figure used by several parts is stored on each of them: the whole question prints it once (at its first part)
   const shownFig = new Set<string>();
   const firstShow = (img: { page: number; box: { x0: number; y0: number; x1: number; y1: number } }) => {
@@ -938,10 +1208,11 @@ function TypedQuestion({ q, n, tail, other }: { q: WholeQuestion; n: string; tai
         // measured from the original paper's crop of this part (box.space); without it, about two lines per mark
         const measured = isMcq ? [] : (p.question.crops ?? []).map((c) => c.box.space).filter((sp): sp is NonNullable<typeof sp> => !!sp && (!!sp.lines || !!sp.blank));
         const last = pi === q.parts.length - 1;
+        const tag = offTag?.(p.question.id) ?? null;
         return (
-          <div key={p.question.id} className={cn(pi === 0 ? "ws-first ws-t-part" : "ws-t-part", other?.has(p.question.id) && "ws-other")}>
+          <div key={p.question.id} className={cn(pi === 0 ? "ws-first ws-t-part" : "ws-t-part", tag && "ws-other")}>
             {pi === 0 && <span className="ws-num ws-num-typed">{n}</span>}
-            {other?.has(p.question.id) && <OtherTag p={p} base={q.base} />}
+            {tag && <OtherTag p={p} base={q.base} text={tag} />}
             {segs.map((x, k) =>
               x.label ? (
                 // "(a) (i)" or a lone "(ii)" sits one step further in, like the paper
@@ -1275,6 +1546,8 @@ const WORKSHEET_CSS = `
 .ws-cont { position: absolute; z-index: 1; font-family: "Times New Roman", Times, serif; font-weight: 700; line-height: 1; white-space: nowrap; }
 .ws-first { position: relative; break-inside: avoid; }
 .ws-keep { break-inside: avoid; }
+.ws-section { break-after: avoid; margin: 1mm 14mm 4mm 0; padding: 1.2mm 2.5mm; background: #ececec; border: 0.3mm solid #999; font: 700 11pt Arial, sans-serif; color: #000; }
+.ws-cut { overflow: hidden; break-inside: avoid; }
 /* the rule under each question starts at the number column, inside the page border (like the paper) */
 .ws-q::after { content: ""; display: block; margin: 2mm 0 0 3mm; border-bottom: 1px solid #000; }
 .ws-num { position: absolute; top: 0.2mm; font: 700 12pt "Times New Roman", Times, serif; line-height: 1; }

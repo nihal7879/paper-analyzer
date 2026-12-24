@@ -103,3 +103,8 @@ D. MORE PROBLEMS (2026-12)
    2. Text INSIDE a picture (e.g. "In Questions 04.2") keeps the paper's own number: it can not be changed.
    3. WRONG INDEX: topic lists not taken from the official syllabus (see claude/ISSUES.md section 4). Check a new
       subject's topic list against D:/Board syllabus PDFs BEFORE helpers read any paper.
+   4. AQA graph KEY squares were taken for number boxes and "0 3" was drawn over them (fixed 2026-12-24: a label must
+      be at least two boxes wide). CHECK an AQA question with a key / legend in a real PDF.
+   5. BLANK "DO NOT WRITE ON THIS PAGE" pages (crossed out) are saved as crops of some AQA / Oxford AQA questions
+      (7357_s23_1 Q8, 9610_s23_1 Q3). The "Original (no answer space)" format leaves them out; the normal Original paper
+      still prints them. CHECK the page after a question's last part.

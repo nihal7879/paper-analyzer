@@ -23,6 +23,9 @@ Add a line here whenever you find a new one.
 - `python3` is not available on the old laptop. Python 3.12 (`AppData/Local/Programs/Python/Python312`) has pymupdf,
   and Python 3.14 has openpyxl. MS Excel is not installed, so formulas in Excel files are not recalculated.
 
+- **Chrome PDF printing fails when C: is full** ("Printing failed", 2026-12-24). Start the dev API with
+  `TEMP` and `TMP` set to `D:\paper-analyzer-work\tmp` so Chrome's temporary profile goes to D:.
+
 ## 2. Money, safety and production
 - **The question-crops CLI quietly used the paid AI key** when the text method failed, and spent all the API credit
   (2026-10-13). Always run app tools with `PAPER_ANALYZER_OFFLINE=1`, and ask before anything that may call an AI

@@ -1,4 +1,5 @@
 import { Download, FileDown, FileText, Loader2, Trash2, X } from "lucide-react";
+import { sectionOf } from "@/lib/question-type";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Segmented } from "@/components/segmented";
@@ -36,13 +37,15 @@ const ANSWER_OPTIONS: { value: AnswerChoice; label: React.ReactNode; activeClass
 const PDF_STYLE = "paper" as const;
 
 /**
- * Two versions of every download: "Original paper" (the paper's own cut-out pictures) or "System generated" (our clean typed
- * layout: text and formulas typed, diagrams from the saved images, numbers / marks / answer lines styled like the paper).
- * The teacher's last choice is remembered on this device.
+ * Three versions of every download: "Original paper" (the paper's own cut-out pictures), "Original (no answer space)" (the
+ * same pictures with the empty answer lines and writing space left out, so the questions sit close together) or "System
+ * generated" (our clean typed layout: text and formulas typed, diagrams from the saved images, numbers / marks / answer
+ * lines styled like the paper). The teacher's last choice is remembered on this device.
  */
-type FormatChoice = "paper" | "normal";
+type FormatChoice = "paper" | "compact" | "normal";
 const FORMAT_OPTIONS: { value: FormatChoice; label: React.ReactNode; activeClassName?: string }[] = [
   { value: "paper", label: "Original paper", activeClassName: PICKED },
+  { value: "compact", label: "Original (no answer space)", activeClassName: PICKED },
   { value: "normal", label: "System generated", activeClassName: PICKED },
 ];
 const FORMAT_KEY = "pa.pdfFormat";
@@ -81,7 +84,8 @@ function rememberedSimilar(): SimilarChoice {
 }
 function rememberedFormat(): FormatChoice {
   try {
-    return localStorage.getItem(FORMAT_KEY) === "normal" ? "normal" : PDF_STYLE;
+    const v = localStorage.getItem(FORMAT_KEY);
+    return v === "normal" || v === "compact" ? v : PDF_STYLE;
   } catch {
     return PDF_STYLE;
   }
@@ -310,7 +314,8 @@ function SelectionDialog({ open, onOpenChange, picked }: { open: boolean; onOpen
           <DialogTitle>Download PDF</DialogTitle>
           <DialogDescription>
             {wholeCount} question{wholeCount === 1 ? "" : "s"}, in the order you added them
-            {similar === "with" && <>, each followed by its similar questions</>}.
+            {similar === "with" && <>, each followed by its similar questions</>}
+            {new Set(picked.map((e) => sectionOf(e.meta, [e.question]))).size > 1 && <>, in sections: Written, Practical, MCQ</>}.
           </DialogDescription>
         </DialogHeader>
 
@@ -320,7 +325,7 @@ function SelectionDialog({ open, onOpenChange, picked }: { open: boolean; onOpen
         </div>
         <div className="grid gap-2">
           <Label>Format</Label>
-          <Segmented value={style} onChange={setStyle} options={FORMAT_OPTIONS} aria-label="Format" className="sm:w-full [&>button]:flex-1" />
+          <Segmented value={style} onChange={setStyle} options={FORMAT_OPTIONS} aria-label="Format" className="sm:w-full [&>button]:flex-1 [&>button]:whitespace-normal [&>button]:leading-tight" />
         </div>
         <div className="grid gap-2">
           <Label>Answers</Label>

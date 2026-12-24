@@ -260,9 +260,9 @@ export class BankController {
   /** Same, for long id lists (a big PDF selection). */
   @Post('entries')
   @HttpCode(200)
-  entriesPost(@Body() body: { ids?: unknown }) {
+  entriesPost(@Body() body: { ids?: unknown; whole?: unknown }) {
     const ids = Array.isArray(body?.ids) ? body.ids.map(String) : [];
-    return this.bankSearch.entries({ ids });
+    return this.bankSearch.entries({ ids, whole: body?.whole === true });
   }
 
   /** PDF of selected questions (?ids=1,2,3) or a whole paper (?paper=slug), with answers none | end | inline. */

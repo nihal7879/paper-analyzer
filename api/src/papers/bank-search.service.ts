@@ -72,7 +72,14 @@ const PAPER = `COALESCE(${CHAR('co.number')}, IF(p.paper_code REGEXP '^[0-9]+', 
 const CODE = CHAR(
   "IF(RIGHT(TRIM(p.component_name), 1) = ')', TRIM(SUBSTRING_INDEX(SUBSTRING_INDEX(p.component_name, '(', -1), ')', 1)), CONCAT(s.code, '/', p.paper_code))",
 );
-const TYPE = "IF(q.type = 'MCQ', 'MCQ', 'WRITTEN')";
+// Practical: every part of a practical paper (IAL Units 3 / 6, Oxford AQA Unit 5, Edexcel / AQA Paper 3 practical …, found
+// by the paper's name) and every part whose topic is a practical topic ("Practical work in physics", "Practical skills" …),
+// whatever paper it is in. MCQs stay MCQ. Same rules as the website (web/src/lib/question-type.ts): change both together.
+const PRACTICAL =
+  "(LOWER(COALESCE(p.component_name, '')) REGEXP 'practical|in practice|laboratory skills|experimental physics|exploring physics|paper 3 section a' OR LOWER(COALESCE(t.name, '')) LIKE 'practical%')";
+const TYPE = `CASE WHEN q.type = 'MCQ' THEN 'MCQ' WHEN ${PRACTICAL} THEN 'PRACTICAL' ELSE 'WRITTEN' END`;
+/** Section order of the types: 1 Written, 2 Practical, 3 MCQ. */
+const TYPE_ORDER = ['WRITTEN', 'PRACTICAL', 'MCQ'];
 const MARKS = CHAR('q.marks');
 // The general level of a part, the same across boards: "AS Level", "A Level" (IAL and Oxford AQA: "A Level" only).
 // Cambridge keeps AS and A Level in one syllabus: papers 1–3 are AS, 4–5 A Level.
@@ -302,14 +309,14 @@ export class BankSearchService implements OnModuleInit {
         .select(this.db.raw("MAX(CASE q.difficulty WHEN 'EASY' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'HARD' THEN 3 ELSE 2 END) as dr"))
         // marks: the whole question's total (of the parts matching the filters), like the card; unknown marks last
         .select(this.db.raw('COALESCE(SUM(q.marks), 9999) as mk'))
-        // question type: MCQ first, then written
-        .select(this.db.raw("MIN(IF(q.type = 'MCQ', 0, 1)) as tp"))
+        // question type, in section order: Written, Practical, MCQ (a question with an MCQ part counts as MCQ)
+        .select(this.db.raw(`MAX(CASE WHEN q.type = 'MCQ' THEN 2 WHEN ${PRACTICAL} THEN 1 ELSE 0 END) as tp`))
         .groupBy('q.paper_id', 'q.base_number');
     // Each ticked sort in turn (first = the main groups), then newest / oldest inside the last one
     const by: Record<SortGroup, { column: string; order: 'asc' | 'desc' }[]> = {
       difficulty: [{ column: 'dr', order: 'asc' }], // Easy, Medium, Hard
       marks: [{ column: 'mk', order: 'asc' }], // fewest marks first
-      type: [{ column: 'tp', order: 'asc' }], // MCQ first
+      type: [{ column: 'tp', order: 'asc' }], // Written, Practical, MCQ
       topic: [{ column: 'ts', order: 'asc' }, { column: 'sts', order: 'asc' }], // textbook topic, then subtopic order
       board: [{ column: 'bo', order: 'asc' }, { column: 'bn', order: 'asc' }, { column: 'cn', order: 'asc' }], // curriculum (fixed order), then level
     };
@@ -423,7 +430,7 @@ export class BankSearchService implements OnModuleInit {
         count(['paper'], PAPER, `CONCAT('Paper ', ${PAPER})`, `GROUP_CONCAT(DISTINCT CONCAT_WS('|', s.code, p.paper_code, IFNULL(p.component_name, '')) SEPARATOR '\\n') as pinfo`),
         count(['code'], CODE, CODE),
         count(['season'], 'p.season_code', 'se.name', 'MAX(se.sort_order) as ord'),
-        count(['type'], TYPE, `IF(q.type = 'MCQ', 'MCQ', 'Written')`),
+        count(['type'], TYPE, `CASE ${TYPE} WHEN 'MCQ' THEN 'MCQ' WHEN 'PRACTICAL' THEN 'Practical' ELSE 'Written' END`),
         count(['difficulty'], 'q.difficulty', 'q.difficulty'),
         count(['marks'], MARKS, `CONCAT(${MARKS}, IF(q.marks = 1, ' mark', ' marks'))`),
         this.base(g).clearSelect().select(this.db.raw(`${WHOLE} as n`)).first(),
@@ -470,7 +477,7 @@ export class BankSearchService implements OnModuleInit {
         papers: withSelected(papers, g.paper, (v) => `Paper ${v}`).sort((a, b) => Number(a.value) - Number(b.value)),
         codes: withSelected(codes, g.code, (v) => v).sort((a, b) => a.value.localeCompare(b.value, undefined, { numeric: true })),
         seasons: withSelected(seasons, g.season, (v) => v).sort((a: any, b: any) => (a.ord ?? 9) - (b.ord ?? 9)),
-        types: withSelected(types, g.type, (v) => v).sort((a) => (a.value === 'MCQ' ? -1 : 1)),
+        types: withSelected(types, g.type, (v) => v).sort((a, b) => TYPE_ORDER.indexOf(a.value) - TYPE_ORDER.indexOf(b.value)),
         difficulties: withSelected(difficulties, g.difficulty, (v) => v).sort((a, b) => ['EASY', 'MEDIUM', 'HARD'].indexOf(a.value) - ['EASY', 'MEDIUM', 'HARD'].indexOf(b.value)),
         marks: withSelected(marks, g.marks, markLabel).sort((a, b) => Number(a.value) - Number(b.value)),
         total: Number((total as any)?.n ?? 0),
@@ -533,14 +540,23 @@ export class BankSearchService implements OnModuleInit {
     });
   }
 
-  /** Published questions by id (PDF selection, Similar page) or a whole paper (print). */
-  async entries(opts: { ids?: string[]; paper?: string }) {
+  /**
+   * Published questions by id (PDF selection, Similar page) or a whole paper (print). whole: every published part of the
+   * asked parts' questions comes too (a similar question is printed with all its parts), each question's parts together.
+   */
+  async entries(opts: { ids?: string[]; paper?: string; whole?: boolean }) {
     if (opts.paper) {
       const slug = opts.paper;
       return (await this.repo.publishedEntries((qb) => qb.where('pp.slug', slug))).map(strip);
     }
     const ids = (opts.ids ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, IDS_MAX);
     if (!ids.length) return [];
+    if (opts.whole) {
+      const keys: { paper_id: number; base_number: string }[] = await this.db('questions').distinct('paper_id', 'base_number').whereIn('id', ids);
+      if (!keys.length) return [];
+      const list = await this.repo.publishedEntries((qb) => qb.whereIn(['q.paper_id', 'q.base_number'], keys.map((k) => [k.paper_id, k.base_number])));
+      return list.map(strip);
+    }
     const list = await this.repo.publishedEntries((qb) => qb.whereIn('q.id', ids));
     const byId = new Map(list.map((e) => [Number(e.question.id), strip(e)]));
     return ids.map((id) => byId.get(id)).filter((e): e is Entry => !!e); // in the order asked

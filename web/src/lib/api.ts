@@ -332,7 +332,7 @@ export const api = {
   /** Published questions for students (no login). */
   // Server-side bank: the browser only ever gets one page (filters / counts / search run on the server)
   bankGet: <T,>(path: string, params: URLSearchParams) => request<T>(`/bank/${path}?${params}`),
-  bankEntries: (ids: string[]) => request<BankItem[]>("/bank/entries", { method: "POST", body: JSON.stringify({ ids }) }),
+  bankEntries: (ids: string[], whole = false) => request<BankItem[]>("/bank/entries", { method: "POST", body: JSON.stringify(whole ? { ids, whole } : { ids }) }),
   bankPaper: (paper: string) => request<BankItem[]>(`/bank/entries?paper=${encodeURIComponent(paper)}`),
 };
 
@@ -391,8 +391,8 @@ export interface PdfRequest {
   paper?: string;
   answers: AnswerMode;
   title?: string;
-  /** "paper" = past-paper style (original crops, border, strip); default = the normal typed layout */
-  style?: "normal" | "paper";
+  /** "paper" = past-paper style (original crops, border, strip); "compact" = the same without the answer space; default = the normal typed layout */
+  style?: "normal" | "paper" | "compact";
   /** add up to this many similar questions after each selected question (0 / missing = none) */
   similar?: number;
   /** selected parts not in the teacher's filters: printed faded with a "Not in your filter" tag */
@@ -405,7 +405,7 @@ export function pdfParams(r: PdfRequest): URLSearchParams {
   if (r.ids?.length) p.set("ids", r.ids.join(","));
   p.set("answers", r.answers);
   if (r.title?.trim()) p.set("title", r.title.trim());
-  if (r.style === "paper") p.set("style", "paper");
+  if (r.style === "paper" || r.style === "compact") p.set("style", r.style);
   if (r.similar && r.similar > 0) p.set("similar", String(r.similar));
   if (r.other?.length) p.set("other", r.other.join(","));
   return p;

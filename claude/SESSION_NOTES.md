@@ -125,6 +125,25 @@ Last updated: **2026-12-24** (handover). New person: read [HANDOVER.md](HANDOVER
   - 81 need a login: 48 Oxford AQA, 33 Edexcel IAL (2026: 71, 2019: 4, 2018: 5, 2024: 1).
   - Links for all of them: `D:/Papers not in system/Paper download links.xlsx`.
 
+### Client changes 2026-12-24 (dev only, NOT committed, NOT released)
+- Download box, 3rd format **"Original (no answer space)"** (`style=compact`): the print page scans each question picture
+  (`scanSpace` in worksheet.tsx) and leaves out blank rows and ruled / dotted writing lines (runs over 8 mm, 3 mm kept;
+  a run with one line keeps it). Crossed-out "DO NOT WRITE ON THIS PAGE" pages are left out whole. Our "Question n
+  continued" heading is hidden there. Test: 21 parts 17 pages -> 9 pages.
+- **Similar questions print WHOLE**: `/bank/entries` with `whole: true` returns every part of the similar questions;
+  parts that are not similar print faded with "(c) · Not the similar part" (`similar-plan.ts` notSimilar).
+- **Question types Written / Practical / MCQ**: Practical = every part of a practical paper, by the paper's name, AND
+  every part whose topic starts with "Practical" (e.g. AQA AS "Practical work in physics", from normal papers; added
+  after the client saw those questions vanish under Practical). Counts now: Written 9,435, Practical 1,182, MCQ 6,398.
+  Paper rule:
+  (`PRACTICAL` in bank-search.service.ts and `web/src/lib/question-type.ts`, keep both lists the same). Filter counts on
+  dev: Written 9,455, Practical 991, MCQ 6,398 questions. Sort by type: Written, Practical, MCQ. PDFs come in sections
+  "Section 1: Written questions" / "2: Practical" / "3: MCQ" when the selection has more than one type.
+- Fixed (also in the normal Original paper): AQA number scan took a graph key's single square for a number box and drew
+  "0 3" over it (9610_s23_1 Q3). A label must now be at least 1.6 × as wide as tall.
+- Test PDFs: `D:/paper-analyzer-work/pdfqa/20261224/`.
+- AS / A Level split for IAL and Oxford AQA: answered only (by unit; client wants the names "AS" and "A Level"). Not built.
+
 ### Other subjects
 - Earlier boards and subjects are covered in [history/](history/): Physics, KS3, Maths, the Chemistry boards, and AQA / Oxford AQA.
 - Check the real counts with the status script before relying on those notes.

@@ -120,11 +120,12 @@ export function useBankFacets(filters: Filters, enabled = true) {
 export const fetchIds = (filters: Filters, sort: SortKey = "newest") => api.bankGet<{ ids: string[]; other?: string[]; capped: boolean }>("ids", paramsOf(filters, sort));
 
 /** Published questions by id, in the order given (PDF selection, Similar page, print). */
-export function useEntries(ids: string[]) {
+/** whole: every published part of those parts' questions comes too (similar questions printed with all their parts). */
+export function useEntries(ids: string[], whole = false) {
   const key = ids.join(",");
   const query = useQuery({
-    queryKey: ["bank-entries", key],
-    queryFn: () => api.bankEntries(ids),
+    queryKey: ["bank-entries", key, whole],
+    queryFn: () => api.bankEntries(ids, whole),
     enabled: ids.length > 0,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
