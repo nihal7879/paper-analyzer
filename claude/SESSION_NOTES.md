@@ -1,6 +1,6 @@
 # Session notes — current state
 
-Last updated: **2026-11-23**. Older notes: [history/](history/).
+Last updated: **2026-12-24** (handover). New person: read [HANDOVER.md](HANDOVER.md) first. Older notes: [history/](history/).
 
 ## Environments
 | | Where | Notes |
@@ -74,6 +74,56 @@ Last updated: **2026-11-23**. Older notes: [history/](history/).
 - Cutter (uncommitted, built into dist): MS rows past the paper's last question ignored (maxQ); essay with no letter uses the whole question.
 - Bulk publish: start the API with `SKIP_SIMILAR_ON_PUBLISH=1` (a plain `npm start` API hangs rebuilding similar questions after each publish).
 - PDF check (QA B) done: one question set, topic of 33 questions (150 pages), mixed boards paper + typed: OK (`bio/look/pdf/aqa-bio-*`).
+
+### Biology release + pictures (2026-11-26 / 2026-11-30), NOT on production yet
+- Release: `D:/paper-analyzer-work/paper-analyzer-dist-20261126.zip` (folder `release-20261126`). Changed vs 20261123b:
+  only `api/dist/papers/paper-checks.js` and `api/dist/processing/question-crops.service.js` (web identical).
+- Pictures: `D:/paper-analyzer-upload-bio/papers` = 320 Biology paper folders, 41,019 crop files (2.4 GB), only the files
+  the dev DB points to (file_path + MS head pictures). Upload with WinSCP (Remote, "New and updated", Delete UNticked).
+- Biology on dev is 320 papers (not 339 as said once).
+
+### PDF download changes + release 20261130 (NOT deployed yet)
+- Download PDF box: "Similar questions: Without / With similar" (up to 5 similar after each picked question, numbered 1.1-1.5,
+  "Similar to Question 1" on the source line, never a question twice; `web/src/lib/similar-plan.ts`, print page `&similar=5`).
+- Answers: No answers / Q & A (answer under each question, `answers=inline`) / At the end / Separate sheet.
+- Separate sheet fixed: the browser blocked the 2nd automatic download; now the answer file gets a "Download answers" button.
+- Release `D:/paper-analyzer-work/paper-analyzer-dist-20261130.zip` (folder `release-20261130`): Biology cutter + the above.
+  It replaces 20261126 (not deployed). Pictures for Biology: `D:/paper-analyzer-upload-bio/papers`.
+
+### Biology on PRODUCTION (2026-11-30, with the user's yes)
+- Backup first: `D:/paper-analyzer-work/remote-backup-20261130` (226 MB). Copied with `chem/tools/copy-subjects-to-prod.mjs`
+  CODES=8BN0,9BN0,8BI0,9BI0,YBI11,7401,7402,9610: 8 new subjects, 320 papers, 10,922 questions (all with similar lists),
+  30,342 picture rows. Production now has 1,352 papers (same as dev). Pictures uploaded by the user with WinSCP.
+- Still to do: deploy the release (now `paper-analyzer-dist-20261208.zip`, which includes 20261130 and 20261207), then check the live
+  site with real PDFs.
+
+### Filters, parts and AQA numbers + release 20261207 (NOT deployed yet)
+- Filter panel: "Paper (Unit / Module)" first moved after "Year group / Grade" (in release 20261207), then on 2026-12-08
+  after "Subject" (in release 20261208).
+- Parts not in the filter: Add to PDF / Select all remember them (`pa.selectionOther`; `/bank/ids` returns `other`).
+  Download box "Parts not in your filter": All parts (printed faded + "(a) · Not in your filter" tag; `&other=` / job
+  `other`) or Only filtered parts (left out; a part alone loses the question's opening lines that belong to (a)).
+- AQA / Oxford AQA now use OUR numbers: the print page finds the paper's number boxes in each picture (canvas scan of the
+  column 0.072-0.165 of the page, box = full-height left border) and redraws "0 1 . 1" on a white patch; AQA Maths plain
+  number too; mark scheme "03.5" found in the table's first column -> "01.5". Text inside pictures ("In Questions 04.2")
+  can't change. `worksheetScansDone()` is awaited before `__printReady`.
+- Safety number "Q1" in the left margin of every Original-paper question page: question pages' left margin 10mm -> 3mm
+  (pdf.service + @page), `.ws-doc` padding-left 7mm, frame/strip/note moved +7mm (content stays where it was).
+- Release `D:/paper-analyzer-work/paper-analyzer-dist-20261208.zip` (folder `release-20261208`, live site should load
+  `index-Botu6d9D.js`): same as 20261207 + Paper filter after Subject; it replaces 20261207 (API identical).
+- Older: `paper-analyzer-dist-20261207.zip` (folder `release-20261207`, would load
+  `index-tdhyDXUO.js`): everything in 20261130 + the above. It replaces 20261130.
+
+### Syllabus PDFs, index check and missing papers (2026-12-21, nothing in the repo or DB changed)
+- `D:/Board syllabus PDFs`: 24 official syllabus PDFs (27 subjects) plus 24 short copies in `Index pages only/`.
+- Index compared by name with the official syllabus: Physics (all boards), Edexcel Chemistry and KS3 Physics are
+  wrong; Biology, Maths and the other Chemistry are right at main-topic level. Details: HANDOVER.md section 5.
+  NOT fixed yet: wait for the owner's yes (dev DB only, move questions to the new topics too).
+- Coverage file `D:/paper-analyzer-work/coverage/paper coverage excel.xlsx`, sheet "Not in system": 206 papers.
+  - 125 downloaded to `D:/Papers not in system` (267 PDFs: 125 QP, 127 MS, 15 inserts); NOT imported.
+    By year: 2019 26, 2020 25, 2021 9, 2022 4, 2023 1, 2024 4, 2025 56.
+  - 81 need a login: 48 Oxford AQA, 33 Edexcel IAL (2026: 71, 2019: 4, 2018: 5, 2024: 1).
+  - Links for all of them: `D:/Papers not in system/Paper download links.xlsx`.
 
 ### Other subjects
 - Earlier boards and subjects are covered in [history/](history/): Physics, KS3, Maths, the Chemistry boards, and AQA / Oxford AQA.

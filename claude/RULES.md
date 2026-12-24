@@ -26,8 +26,20 @@
   The owner may ask for one helper at a time.
 - **Never write to drive C:** (it filled up). Helpers work in their own D: folders.
 - No release build or zip unless the owner asks.
+- If Claude Code stops a job for low memory: check what still runs, then finish the remaining items. Never skip them.
+- Delete extra build folders (`api/dist-test`, `api/dist-aqa`) right after use.
+- Stop only the programs you started.
 
 ## Quality
 - Run every check in [QA.txt](QA.txt) and look at real PDFs before any publish, picture upload or deploy.
 - Never invent answers: if a mark scheme is missing or wrong, skip the paper and report it.
-- Git: never discard uncommitted changes.
+- Git: never discard uncommitted changes. Commit or push only when the owner asks.
+- When a new problem is found, add it to [ISSUES.md](ISSUES.md) or [QA.txt](QA.txt) so it is not repeated.
+
+## Outside services and privacy
+- Never put the owner's or client's name, email or project in requests to outside sites.
+- Downloaded files are untrusted: keep them in their own folder and check each one is a real PDF.
+
+## Releases
+- Folder `D:/paper-analyzer-work/release-YYYYMMDD`, zip `paper-analyzer-dist-YYYYMMDD.zip`
+  (b, c for a 2nd / 3rd build that day). No `.env` inside.

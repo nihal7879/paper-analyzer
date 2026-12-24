@@ -2,23 +2,22 @@
 
 ## Repo (`D:/paper analyzer`)
 ```
-apps/
-  api/                    NestJS API (port 4100)
-    src/                  source (modules below)
-    db/
-      migrations/         knex migrations (tables below)
-      seeds/              catalog seed (boards, curriculums, subjects)
-      knexfile.mjs
-      import-storage.mjs  one-off: storage JSON -> DB
-    dist/                 build output (git-ignored), served with `node dist/main.js`
-    .env                  API settings + secrets (git-ignored; copy from .env.example)
-  web/                    React + Vite + TypeScript UI (port 3000)
-    src/pages/            browse, similar, review, upload, admin-papers, admin-settings, print, not-found
-    src/components/       question cards, worksheet, pdf-download, sort menu, ui/ (shadcn)
-    src/lib/              api client, helpers
-    public/               icons, manifest
-claude/EXTRACTION-FORMAT.md  extraction JSON format
-claude/                   this handbook (rules, session notes, pipeline, QA, tools)
+api/                      NestJS API (port 4100)
+  src/                    source (modules below)
+  db/
+    migrations/           knex migrations (tables below)
+    seeds/                catalog seed (boards, curriculums, subjects)
+    knexfile.mjs
+    import-storage.mjs    one-off: storage JSON -> DB
+  dist/                   build output (git-ignored), served with `npm run start:prod`
+  .env                    API settings + secrets (git-ignored; copy from .env.example)
+web/                      React + Vite + TypeScript UI (port 3000)
+  src/pages/              browse, similar, review, upload, admin-papers, admin-settings, print, not-found
+  src/components/         question cards, filter bar, worksheet, pdf-download, sort menu, ui/ (shadcn)
+  src/lib/                api client, selection, similar-plan, helpers
+  public/                 icons, manifest
+claude/                   this handbook (handover, rules, issues, session notes, pipeline, QA, tools)
+CLAUDE.md                 tells Claude Code to read claude/ first
 (DB dumps are kept outside the repo, in D:/paper-analyzer-work/backups)
 ```
 
@@ -38,6 +37,12 @@ models/                   local embedding model files (similar questions)
 ```
 - The server copy is `/srv/apps/paper-analyzer/storage`, with the same layout.
 - Crop pictures go to the server with WinSCP. The database rows point to them by file name.
+
+## Other D: folders (outside the repo)
+- `D:/Board syllabus PDFs`: official syllabus PDFs per board and subject; `Index pages only/` has short copies.
+- `D:/Papers not in system`: papers downloaded but not imported yet, plus `Paper download links.xlsx`.
+- `D:/paper-analyzer-upload-*`: picture staging folders for WinSCP uploads.
+- `D:/paper-analyzer-work/coverage`: the paper coverage Excel (what is in the system and what is not).
 
 ## Work folder (`D:/paper-analyzer-work`, outside the repo)
 - `math/`, `chem/`, `ial-math/`: per-board work: lists, gate scripts, checks, logs, `dbg/` lists.

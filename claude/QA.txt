@@ -23,7 +23,9 @@ A. PROBLEMS THAT ALREADY HAPPENED (check every one, every time)
     Printed numbers like "4:" were never erased; KS3 numbers are not erased; AQA box numbers were overwritten.
     CHECK: scan-overlap.mjs reports "number still printed"; look at PDFs with 10+ questions (two-digit numbers).
     FIX:   node tools/fix-colon-num.mjs --apply (white patch over the printed number).
-            AQA / Oxford AQA keep the paper's OWN numbers everywhere (code, isPaperNumbered): never overlay ours.
+            AQA / Oxford AQA (since 2026-12-08): the print page finds the paper's number boxes in each picture and
+            redraws OUR number in them ("0 1 . 1"), plus a safety "Q1" in the left margin. Never print ours ON TOP
+            of the box. Check two-digit numbers and the mark scheme numbers ("03.5" -> "01.5") in a real PDF.
 
  4. DOUBLED "Total for Question" LINE (paper's own line inside the crop + ours).
     CHECK: node tools/scan-all.mjs  -> total-in-crop must be 0.   FIX: node tools/trim-total.mjs --apply
@@ -93,3 +95,11 @@ C. PRODUCTION (195) - ORDER AND SAFETY
    4. Then deploy the release zip (paper deploy). Verify the live index-*.js name matches the new build.
    5. Re-cut papers (new picture names) need their own sync: replace that paper's crops + upload all its new pictures.
    6. Verify on the LIVE site with real PDFs (topic search, single question, AQA multi-question) after every deploy.
+
+D. MORE PROBLEMS (2026-12)
+   1. Parts not in the filter: the Download box offers "All parts" (printed faded with a "Not in your filter" tag) or
+      "Only filtered parts". With "Only filtered parts" a part alone loses the question's opening lines that belong
+      to part (a). CHECK both choices in a real PDF after any change to selection or print code.
+   2. Text INSIDE a picture (e.g. "In Questions 04.2") keeps the paper's own number: it can not be changed.
+   3. WRONG INDEX: topic lists not taken from the official syllabus (see claude/ISSUES.md section 4). Check a new
+      subject's topic list against D:/Board syllabus PDFs BEFORE helpers read any paper.

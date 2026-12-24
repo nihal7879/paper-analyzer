@@ -5,7 +5,9 @@ Read in this order:
 
 | File | What it is |
 |---|---|
-| [RULES.md](RULES.md) | Standing rules from the owner. Read first. |
+| [HANDOVER.md](HANDOVER.md) | **Start here.** D: drive storage, new machine setup, the flow from paper to similar questions, open work. |
+| [RULES.md](RULES.md) | Standing rules from the owner. |
+| [ISSUES.md](ISSUES.md) | Problems we already hit (machine, money, source files, topics). Do not repeat them. |
 | [SESSION_NOTES.md](SESSION_NOTES.md) | Current state: what is live, what is on dev, what is in progress, open items. |
 | [PIPELINE.md](PIPELINE.md) | The full flow: source PDFs → Claude reading → gate → hand boxes → publish → production. |
 | [STRUCTURE.md](STRUCTURE.md) | Repo folders, storage folders, backend modules, database tables. |
